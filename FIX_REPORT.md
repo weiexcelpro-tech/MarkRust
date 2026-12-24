@@ -68,6 +68,7 @@
 - Tauri：`npx tauri build --features embed-frontend --bundles deb` 成功（Linux x86_64）：
   - 独立可执行文件：`src-tauri/target/release/markrust`（约 17 MB，已嵌入前端资源）
   - 安装包：`src-tauri/target/release/bundle/deb/MarkRust_1.1.7_amd64.deb`（约 11 MB）
+  - 仓库内副本：`artifacts/MarkRust_1.1.7_amd64.deb`
   - deb SHA-256：`023b57ea3f5ca487f60977b8c2c6a287cb0e771e3ad0b4d20901ecc9fb6475cd`
 - 说明：`pnpm build` 仍会在 `vue-tsc --noEmit` 阶段失败（基线已有约 517 条历史类型错误，非本次交互修复引入）；Tauri 的 `beforeBuildCommand` 使用 `npx vite build`，因此不影响上述制品产出。若要把 `pnpm build` 也变成全绿，需要单独治理这批既有类型债。
 
