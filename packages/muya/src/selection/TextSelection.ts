@@ -316,9 +316,37 @@ class TextSelection {
             };
         };
 
-        const handleMouseupOrLeave = () => {
-            if (this._selectInfo.selection)
-                this.setSelection(this._selectInfo.selection.anchor, this._selectInfo.selection.focus);
+        const handleMouseupOrLeave = (event?: Event) => {
+            // On a real mouseup the browser's native selection is already the
+            // final one. The cached selection from the last mousemove can be one
+            // move behind (for example ending at offset 0 of the last block),
+            // overwriting the correct range and dropping the last paragraph from
+            // a cross-block Delete. Prefer the live DOM selection on mouseup and
+            // keep the cached fallback only for mouseleave (release outside).
+            let finalSelection = this._selectInfo.selection;
+            if (event?.type === 'mouseup') {
+                const live = this.getSelection();
+                if (live) {
+                    finalSelection = {
+                        anchor: {
+                            offset: live.anchor.offset,
+                            block: live.anchor.block,
+                            path: live.anchor.block.path,
+                        },
+                        focus: {
+                            offset: live.focus.offset,
+                            block: live.focus.block,
+                            path: live.focus.block.path,
+                        },
+                    };
+                }
+                else {
+                    finalSelection = null;
+                }
+            }
+
+            if (finalSelection)
+                this.setSelection(finalSelection.anchor, finalSelection.focus);
 
             this._selectInfo = {
                 isSelect: false,

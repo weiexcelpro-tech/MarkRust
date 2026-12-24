@@ -220,6 +220,15 @@ class ParagraphContent extends Format {
         const { start, end } = this.getCursor()!;
         const { eventCenter } = this.muya;
 
+        // A caret parked on a contenteditable=false trailing image can report
+        // offset 0 through the WebView2 normalization guard. Let Format handle
+        // it so the first Backspace selects the image instead of treating the
+        // caret as the start of the paragraph.
+        if (this._caretOffsetOnInlineImage() != null) {
+            super.backspaceHandler(event);
+            return;
+        }
+
         if (start.offset !== 0 || end.offset !== 0) {
             super.backspaceHandler(event);
             eventCenter.emit('content-change', { block: this });
@@ -603,6 +612,15 @@ class ParagraphContent extends Format {
         // Handle no previous content block, the first paragraph in document.
         if (!previousContentBlock)
             return;
+
+        // Never merge a paragraph into a table cell. Moving the caret into the
+        // last cell is the expected "backspace across the table boundary"
+        // behavior; absorbing the paragraph would destroy both structures.
+        if (previousContentBlock.blockName === 'table.cell.content') {
+            const offset = previousContentBlock.text.length;
+            previousContentBlock.setCursor(offset, offset, true);
+            return;
+        }
 
         const { text: oldText } = previousContentBlock;
         const offset = oldText.length;

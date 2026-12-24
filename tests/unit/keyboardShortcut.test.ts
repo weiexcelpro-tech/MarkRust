@@ -66,6 +66,11 @@ describe('keyboardShortcut — accelerator dispatch', () => {
     expect(handleMenuClickMock).toHaveBeenCalledWith('file.save-as')
   })
 
+  it('Ctrl+A → edit.select-all (table-aware routing)', () => {
+    fireKeydown({ key: 'a', code: 'KeyA', ctrlKey: true })
+    expect(handleMenuClickMock).toHaveBeenCalledWith('edit.select-all')
+  })
+
   it('Ctrl+` → inlineCodeMenuItem', () => {
     fireKeydown({ key: '`', code: 'Backquote', ctrlKey: true })
     expect(handleMenuClickMock).toHaveBeenCalledWith('inlineCodeMenuItem')
@@ -136,5 +141,26 @@ describe('keyboardShortcut — text input suppression', () => {
     fireKeydown({ key: 's', code: 'KeyS', ctrlKey: true, target: input })
     expect(handleMenuClickMock).toHaveBeenCalledWith('file.save')
     document.body.removeChild(input)
+  })
+
+  it('keeps native Ctrl+A inside <input> (no menu dispatch, no preventDefault)', () => {
+    const input = document.createElement('input')
+    document.body.appendChild(input)
+    const event = fireKeydown({ key: 'a', code: 'KeyA', ctrlKey: true, target: input })
+    expect(handleMenuClickMock).not.toHaveBeenCalled()
+    expect(event.defaultPrevented).toBe(false)
+    document.body.removeChild(input)
+  })
+
+  it('routes Ctrl+A inside the source-code textarea to edit.select-all', () => {
+    const sourceCode = document.createElement('div')
+    sourceCode.className = 'source-code'
+    const textarea = document.createElement('textarea')
+    sourceCode.appendChild(textarea)
+    document.body.appendChild(sourceCode)
+    const event = fireKeydown({ key: 'a', code: 'KeyA', ctrlKey: true, target: textarea })
+    expect(handleMenuClickMock).toHaveBeenCalledWith('edit.select-all')
+    expect(event.defaultPrevented).toBe(true)
+    document.body.removeChild(sourceCode)
   })
 })

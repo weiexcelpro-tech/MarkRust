@@ -23,7 +23,7 @@ import { useMainStore } from '.'
 import { t } from '../i18n'
 import { debouncedSendBufferedState, sendBufferedState } from './bufferedState'
 // B09: 单文件 watcher 注册 + 已知 mtime 登记（保存冲突检测用）
-import { watchSingleFile, refreshKnownMtime } from '../util/fileWatch'
+import { watchSingleFile, refreshKnownMtime, forgetMtime, unwatchFileSafe } from '../util/fileWatch'
 import type {
   IFileState,
   FileNotification,
@@ -933,21 +933,77 @@ export const useEditorStore = defineStore('editor', {
     },
 
     /**
-     * Update the pathname/filename of any tab whose pathname matches `src`.
-     * Invoked from the sidebar rename flow (project.ts:RENAME_IN_SIDEBAR).
+     * Update the pathname/filename of any tab that is `src` itself or lives under
+     * the renamed directory `src` (P0-9). Invoked from the sidebar rename flow
+     * (project.ts:RENAME_IN_SIDEBAR). Also moves the per-file watcher and the
+     * known-mtime baseline from the old path to the new path, and keeps the
+     * active file's DIRNAME in sync.
      */
     RENAME_IF_NEEDED({ src, dest }: { src: string; dest: string }): void {
+      if (!src || !dest) return
+      if (window.path.normalize(src) === window.path.normalize(dest)) return
+
+      const isUnderSource = (pathname: string): boolean => {
+        const relative = window.path.relative(src, pathname)
+        return (
+          !!relative &&
+          relative !== '..' &&
+          !relative.startsWith(`..${window.path.sep}`) &&
+          !window.path.isAbsolute(relative)
+        )
+      }
+      const remapPath = (pathname: string): string | null => {
+        if (!pathname) return null
+        if (window.path.normalize(pathname) === window.path.normalize(src)) return dest
+        if (!isUnderSource(pathname)) return null
+        const relative = window.path.relative(src, pathname)
+        if (!relative) return null
+        return window.path.join(dest, relative)
+      }
+      const syncWatcherAndMtime = (oldPath: string, newPath: string): void => {
+        // 旧路径解除监听并清除过期 mtime；新路径重新注册 watcher，同时
+        // watchSingleFile 会 stat 刷新 mtime 基线，后续保存冲突检测才不会用旧值。
+        unwatchFileSafe(oldPath)
+        forgetMtime(oldPath)
+        void watchSingleFile(newPath)
+      }
+
+      const currentOldPath = this.currentFile?.pathname ?? ''
+      const currentNewPath = currentOldPath ? remapPath(currentOldPath) : null
+      const updatedIds = new Set<string>()
+
       this.tabs.forEach((tab) => {
-        if (tab.pathname === src) {
-          tab.pathname = dest
-          tab.filename = window.path.basename(dest)
-        }
+        if (!tab.pathname) return
+        const oldPath = tab.pathname
+        const newPath = remapPath(oldPath)
+        if (!newPath) return
+        tab.pathname = newPath
+        tab.filename = window.path.basename(newPath)
+        updatedIds.add(tab.id)
+        syncWatcherAndMtime(oldPath, newPath)
       })
-      // Keep DIRNAME in sync when the active tab is the one being renamed,
-      // so link resolution / dirname-based lookups don't keep using the old
-      // folder until the user switches tabs.
-      if (this.currentFile != null && this.currentFile.pathname === dest) {
-        window.DIRNAME = window.path.dirname(dest)
+
+      // currentFile is normally also present in tabs (and already updated above),
+      // but keep this defensive branch so an active tab that is missing from
+      // `tabs`, or points at a separate object, still gets renamed.
+      if (
+        this.currentFile &&
+        currentNewPath &&
+        (!updatedIds.has(this.currentFile.id) || this.currentFile.pathname !== currentNewPath)
+      ) {
+        const oldPath = this.currentFile.pathname
+        this.currentFile.pathname = currentNewPath
+        this.currentFile.filename = window.path.basename(currentNewPath)
+        if (!updatedIds.has(this.currentFile.id)) {
+          syncWatcherAndMtime(oldPath, currentNewPath)
+        }
+      }
+
+      // Keep DIRNAME in sync when the active tab (or a folder containing it) was
+      // renamed, so link resolution / dirname-based lookups don't keep using the
+      // old folder until the user switches tabs.
+      if (currentNewPath) {
+        window.DIRNAME = window.path.dirname(currentNewPath)
       }
       debouncedSendBufferedState()
     },

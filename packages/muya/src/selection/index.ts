@@ -119,6 +119,13 @@ class Selection {
     }
 
     getSelection(): ISelection | null {
+        // A frozen table rectangle is an exclusive selection: the DOM may still
+        // contain a collapsed native caret left over from focusing the
+        // contenteditable host, but content blocks must not treat it as the
+        // active text selection.
+        if (this._table.hasSelection)
+            return null;
+
         return this._text.getSelection();
     }
 

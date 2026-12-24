@@ -331,9 +331,14 @@ export default class ExportMarkdown {
 
     private _serializeAtxHeading(state: IAtxHeadingState, indent: string) {
         const { text } = state;
-        const match = text.match(/(#{1,6})(.*)/);
+        // Only recognize a hash run at the start of the line. An unanchored
+        // match would silently drop a malformed prefix (e.g. `PASTED_REAL# T`
+        // became `# T`), and a missing match would serialize `undefined`.
+        const match = /^(#{1,6})(.*)/.exec(text);
+        if (!match)
+            return `${indent}${text}\n`;
 
-        const atxHeadingText = `${match?.[1]} ${match?.[2].trim()}`;
+        const atxHeadingText = `${match[1]} ${match[2].trim()}`;
 
         return `${indent}${atxHeadingText}\n`;
     }

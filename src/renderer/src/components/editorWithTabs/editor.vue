@@ -1158,6 +1158,9 @@ const openSpellcheckerLanguageCommand = () => {
 
 const replaceMisspelling = (payload: unknown) => {
   const { word, replacement } = payload as { word: string; replacement: string }
+  if (sourceCode.value) {
+    return
+  }
   if (editor.value) {
     editor.value.replaceCurrentWordInlineUnsafe(word, replacement)
   }
@@ -1212,6 +1215,9 @@ const COPY_PASTE_METHOD_MAP: Record<string, 'copyAsRich' | 'copyAsHtml' | 'paste
   pasteAsPlainText: 'pasteAsPlainText'
 }
 const handleCopyPaste = (type: unknown) => {
+  if (sourceCode.value) {
+    return
+  }
   if (editor.value) {
     const method = COPY_PASTE_METHOD_MAP[type as string]
     if (method) editor.value[method]()
@@ -1257,6 +1263,9 @@ const handReplace = (payload: unknown) => {
 }
 
 const handleUploadedImage = (url: unknown, deletionUrl?: unknown) => {
+  if (sourceCode.value) {
+    return
+  }
   insertImage(url)
   editorStore.SHOW_IMAGE_DELETION_URL(deletionUrl as string)
 }
@@ -1705,6 +1714,11 @@ const pushSelectionMenuState = (changes: MuyaChange) => {
 }
 
 const handleEditParagraph = (type: unknown) => {
+  // Source mode has its own CodeMirror document; never mutate the hidden
+  // WYSIWYG instance through paragraph commands.
+  if (sourceCode.value) {
+    return
+  }
   if (type === 'table') {
     tableChecker.rows = 4
     tableChecker.columns = 3
@@ -1725,6 +1739,9 @@ const handleEditParagraph = (type: unknown) => {
 
 // handle `duplicate`, `delete`, `create paragraph below`
 const handleParagraph = (type: unknown) => {
+  if (sourceCode.value) {
+    return
+  }
   if (editor.value) {
     switch (type) {
       case 'duplicate': {
@@ -1743,11 +1760,17 @@ const handleParagraph = (type: unknown) => {
 }
 
 const handleInlineFormat = (type: unknown) => {
+  if (sourceCode.value) {
+    return
+  }
   editor.value && editor.value.format(type)
 }
 
 const handleDialogTableConfirm = () => {
   dialogTableVisible.value = false
+  if (sourceCode.value) {
+    return
+  }
   editor.value && editor.value.createTable(tableChecker)
 }
 
@@ -1918,6 +1941,9 @@ const handleFileChange = (payload: unknown) => {
 }
 
 const handleInsertParagraph = (location: unknown) => {
+  if (sourceCode.value) {
+    return
+  }
   editor.value && editor.value.insertParagraph(location)
 }
 
@@ -2073,6 +2099,11 @@ const flushActiveEditor = () => {
 }
 
 const focusEditor = () => {
+  // editor-focus is emitted by command dispatch; with source mode up the
+  // WYSIWYG editor is hidden and must not take focus away from CodeMirror.
+  if (sourceCode.value) {
+    return
+  }
   editor.value?.focus()
 }
 
@@ -2086,6 +2117,10 @@ const focusEditor = () => {
 // the caret at the document start.
 const focusFreshEditor = () => {
   requestAnimationFrame(() => {
+    if (sourceCode.value) {
+      // Source mode has its own autofocusing CodeMirror surface.
+      return
+    }
     const ed = editor.value
     if (!ed) return
     ed.domNode.focus()
@@ -2110,6 +2145,9 @@ const handleModalOpening = () => {
 // Electron 42 Chromium, so insert the saved image at the cursor through the
 // engine (routing via `imageAction` → upload/folder/path).
 const handleScreenShot = (filePath?: unknown) => {
+  if (sourceCode.value) {
+    return
+  }
   if (editor.value && typeof filePath === 'string' && filePath) {
     editor.value.pasteImage(filePath)
   }

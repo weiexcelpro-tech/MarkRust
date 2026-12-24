@@ -47,4 +47,18 @@ describe('shouldCrossBlockCut (#3491)', () => {
         expect(shouldCrossBlockCut('ArrowDown', false, false)).toBe(false);
         expect(shouldCrossBlockCut('Shift', false, false)).toBe(false);
     });
+
+    it('does NOT cut on Escape / Tab / Home / End / function keys', () => {
+        for (const key of ['Escape', 'Tab', 'Home', 'End', 'PageUp', 'PageDown', 'F2', 'F4'])
+            expect(shouldCrossBlockCut(key, false, false)).toBe(false);
+    });
+
+    it('does NOT cut on IME Process or Alt combos', () => {
+        expect(shouldCrossBlockCut('Process', false, false)).toBe(false);
+        expect(shouldCrossBlockCut('c', false, false, true)).toBe(false);
+    });
+
+    it('still cuts on Enter (the keydown handler splits after cutting)', () => {
+        expect(shouldCrossBlockCut('Enter', false, false)).toBe(true);
+    });
 });

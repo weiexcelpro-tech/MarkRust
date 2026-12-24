@@ -219,6 +219,31 @@ export class ImageEditTool extends BaseFloat {
     }
 
     /**
+     * Keep image-selection shortcuts from interpreting keys typed in an image
+     * field. Backspace/Delete/Space must retain their native input behavior
+     * (deleting characters / inserting a space) while not bubbling to the
+     * document-level image shortcuts, which would otherwise delete or preview
+     * the image currently being edited. Enter is handled explicitly by the
+     * field-specific keydown handlers.
+     */
+    private _stopImageShortcutPropagation(event: Event) {
+        if (!isKeyboardEvent(event))
+            return;
+
+        const { key } = event;
+        if (
+            key === EVENT_KEYS.Backspace
+            || key === EVENT_KEYS.Delete
+            || key === ' '
+            || key === EVENT_KEYS.Space
+        ) {
+            // Do not preventDefault: the input still needs the key to move the
+            // caret / delete a character / insert a space.
+            event.stopPropagation();
+        }
+    }
+
+    /**
      * Switch the active tab and re-render.
      * @param tab - Tab to activate
      */
@@ -242,6 +267,7 @@ export class ImageEditTool extends BaseFloat {
     private _handleKeyDown(event: Event) {
         if (!isKeyboardEvent(event))
             return;
+        this._stopImageShortcutPropagation(event);
         if (event.key === EVENT_KEYS.Enter) {
             event.stopPropagation();
             this._handleConfirm();
@@ -273,6 +299,7 @@ export class ImageEditTool extends BaseFloat {
     private _handleSrcKeyDown(event: Event) {
         if (!isKeyboardEvent(event))
             return;
+        this._stopImageShortcutPropagation(event);
 
         const picker = this._getOpenImagePathPicker();
         if (!picker) {

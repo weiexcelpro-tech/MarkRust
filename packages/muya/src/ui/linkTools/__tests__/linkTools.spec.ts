@@ -30,6 +30,9 @@ interface ILinkToolsView {
     selectItem: (event: Event, item: { type: string; icon: string }) => void;
     render: () => void;
     container: HTMLElement | null;
+    show: (...args: unknown[]) => void;
+    hide: () => void;
+    _hideTimer: ReturnType<typeof setTimeout> | null;
     destroy: () => void;
 }
 
@@ -177,5 +180,56 @@ describe('linkTools.render — jump visibility tracks linkInfo.href', () => {
 
         expect(tools.container!.querySelectorAll('li.item.jump').length).toBe(1);
         expect(tools.container!.querySelectorAll('li.item.unlink').length).toBe(1);
+    });
+});
+
+// P2-4: moving the pointer directly from link A to link B schedules B's show
+// before A's 500ms hide delay has elapsed. The new reference must clear A's
+// pending hide timer, or the popover would disappear under B's pointer.
+describe('linkTools — a new reference cancels the previous hide timer', () => {
+    it('does not hide the popover when the old hide timer would have fired', () => {
+        vi.useFakeTimers();
+        try {
+            const { muya, tools } = bootLinkTools();
+            vi.spyOn(tools, 'show').mockImplementation(() => {});
+            vi.spyOn(tools, 'render').mockImplementation(() => {});
+            const hideSpy = vi.spyOn(tools, 'hide').mockImplementation(() => {});
+
+            muya.eventCenter.emit('muya-link-tools', { reference: null });
+            expect(tools._hideTimer).not.toBeNull();
+
+            muya.eventCenter.emit('muya-link-tools', {
+                reference: document.createElement('a'),
+                linkInfo: { href: 'https://example.com/b' },
+                block: null,
+            });
+            // The previous link's hide timer is cleared as soon as the new
+            // reference arrives.
+            expect(tools._hideTimer).toBeNull();
+
+            vi.advanceTimersByTime(500);
+            expect(hideSpy).not.toHaveBeenCalled();
+        }
+        finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('still hides after 500ms when no new reference arrives (control)', () => {
+        vi.useFakeTimers();
+        try {
+            const { muya, tools } = bootLinkTools();
+            const hideSpy = vi.spyOn(tools, 'hide').mockImplementation(() => {});
+
+            muya.eventCenter.emit('muya-link-tools', { reference: null });
+
+            vi.advanceTimersByTime(499);
+            expect(hideSpy).not.toHaveBeenCalled();
+            vi.advanceTimersByTime(1);
+            expect(hideSpy).toHaveBeenCalledTimes(1);
+        }
+        finally {
+            vi.useRealTimers();
+        }
     });
 });

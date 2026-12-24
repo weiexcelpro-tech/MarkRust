@@ -68,6 +68,12 @@ class LinkTools extends BaseFloat {
         super.listen();
         eventCenter.subscribe('muya-link-tools', ({ reference, linkInfo, block }: ILinkToolsEventPayload) => {
             if (reference) {
+                // Moving directly from link A to link B must not let A's
+                // pending hide timer close B's newly opened popover.
+                if (this._hideTimer) {
+                    clearTimeout(this._hideTimer);
+                    this._hideTimer = null;
+                }
                 this._linkInfo = linkInfo ?? null;
                 this._linkBlock = block ?? null;
                 setTimeout(() => {
@@ -76,18 +82,23 @@ class LinkTools extends BaseFloat {
                 }, 0);
             }
             else {
-                if (this._hideTimer)
+                if (this._hideTimer) {
                     clearTimeout(this._hideTimer);
+                    this._hideTimer = null;
+                }
 
                 this._hideTimer = setTimeout(() => {
+                    this._hideTimer = null;
                     this.hide();
                 }, 500);
             }
         });
 
         const mouseOverHandler = () => {
-            if (this._hideTimer)
+            if (this._hideTimer) {
                 clearTimeout(this._hideTimer);
+                this._hideTimer = null;
+            }
         };
 
         const mouseOutHandler = () => {

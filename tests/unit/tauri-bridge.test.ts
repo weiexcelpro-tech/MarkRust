@@ -986,9 +986,8 @@ describe('SEND_CHANNEL_EMIT_MAP — window & preferences & updater', () => {
     await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('keybinding_dump_keyboard_info'))
   })
 
-  it('send("mt::make-screenshot") / "mt::save-tabs" 等 noop channel 不调用 invoke', () => {
+  it('send("mt::make-screenshot") 等 noop channel 不调用 invoke', () => {
     ipcRenderer.send('mt::make-screenshot')
-    ipcRenderer.send('mt::save-tabs')
     ipcRenderer.send('mt::window-initialized')
     ipcRenderer.send('mt::NEED_UPDATE')
     expect(invoke).not.toHaveBeenCalled()

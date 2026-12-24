@@ -332,15 +332,36 @@ export const useProjectStore = defineStore('project', () => {
       })
   }
 
-  function RENAME_IN_SIDEBAR(name: string): void {
+  async function RENAME_IN_SIDEBAR(name: string): Promise<void> {
     const editorStore = useEditorStore()
     const src = renameCache.value
-    if (!src) return
+    if (!src || !name) return
     const dirname = window.path.dirname(src)
     const dest = dirname + PATH_SEPARATOR + name
-    rename(src, dest).then(() => {
+
+    // Renaming to the current name is a no-op instead of touching the disk.
+    if (window.path.normalize(src) === window.path.normalize(dest)) return
+
+    try {
+      // Renaming over an existing path would silently replace it (std::fs::rename
+      // overwrites on Linux/macOS). Refuse instead of destroying the existing file.
+      if (await window.fileUtils.pathExists(dest)) {
+        notice.notify({
+          title: 'Error in Side Bar',
+          type: 'error',
+          message: `A file or folder named "${name}" already exists in this folder.`
+        })
+        return
+      }
+      await rename(src, dest)
       editorStore.RENAME_IF_NEEDED({ src, dest })
-    })
+    } catch (err) {
+      notice.notify({
+        title: 'Error in Side Bar',
+        type: 'error',
+        message: err instanceof Error ? err.message : String(err)
+      })
+    }
   }
 
   function OPEN_SETTING_WINDOW(): void {

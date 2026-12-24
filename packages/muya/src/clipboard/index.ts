@@ -13,14 +13,26 @@ import { CopyType, PasteType } from './types';
 // keys and any modifier combo must NOT cut — in particular Ctrl+<key> (e.g.
 // Ctrl+C copy on Windows/Linux), which was previously not excluded and
 // silently deleted the selection (#3491). Mirrors the macOS metaKey guard.
-export function shouldCrossBlockCut(key: string, metaKey: boolean, ctrlKey: boolean): boolean {
-    if (/Alt|Option|Meta|Shift|CapsLock|ArrowUp|ArrowDown|ArrowLeft|ArrowRight/.test(key))
+export function shouldCrossBlockCut(
+    key: string,
+    metaKey: boolean,
+    ctrlKey: boolean,
+    altKey = false,
+): boolean {
+    if (metaKey || ctrlKey || altKey)
         return false;
 
-    if (metaKey || ctrlKey)
+    // Only keys that insert/replace content or explicitly delete it may modify
+    // a cross-block selection. Navigation keys, Escape, Tab, function keys and
+    // IME "Process" events must never cut the selected range.
+    if (key === 'Backspace' || key === 'Delete' || key === 'Enter')
+        return true;
+
+    if (key.length !== 1)
         return false;
 
-    return true;
+    const code = key.codePointAt(0) ?? 0;
+    return code >= 0x20 && code !== 0x7f;
 }
 
 class Clipboard {
@@ -68,9 +80,19 @@ class Clipboard {
             const { key, metaKey } = event;
 
             if (this.selection.table.hasSelection) {
-                if (!metaKey && (key === 'Backspace' || key === 'Delete')) {
+                if (!metaKey && !event.ctrlKey && !event.altKey && (key === 'Backspace' || key === 'Delete')) {
                     event.preventDefault();
+                    event.stopPropagation();
                     deleteTableSelection(this);
+                }
+                else if (!metaKey && !event.ctrlKey && !event.altKey) {
+                    // The table rectangle is a modal selection. Consume plain
+                    // keystrokes so they cannot reach an underlying block or
+                    // mutate the DOM through the browser's default action.
+                    if (key === 'Escape')
+                        this.selection.table.cancel();
+                    event.preventDefault();
+                    event.stopPropagation();
                 }
                 return;
             }
@@ -79,7 +101,7 @@ class Clipboard {
             if (isSelectionInSameBlock)
                 return;
 
-            if (!shouldCrossBlockCut(key, metaKey, event.ctrlKey))
+            if (!shouldCrossBlockCut(key, metaKey, event.ctrlKey, event.altKey))
                 return;
 
             // Enter over a cross-block selection: suppress the corrupting native

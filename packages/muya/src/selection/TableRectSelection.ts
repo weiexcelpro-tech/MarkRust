@@ -1,10 +1,11 @@
 import type Table from '../block/gfm/table';
 import type TableBodyCell from '../block/gfm/table/cell';
+import type TableCellContent from '../block/content/tableCell';
 import type { Muya } from '../muya';
 import type { ITableState } from '../state/types';
 import type { Nullable } from '../types';
 import { CLASS_NAMES } from '../config';
-import { isMouseEvent } from '../utils';
+import { isKeyboardEvent, isMouseEvent } from '../utils';
 import { getBlock } from '../utils/dom';
 
 const SELECTED_CLASS = CLASS_NAMES.MU_TABLE_CELL_SELECTED;
@@ -109,7 +110,17 @@ class TableRectSelection {
     private _attach(): void {
         const { eventCenter, domNode } = this._muya;
         eventCenter.attachDOMEvent(domNode, 'mousedown', this._onMouseDown);
+        eventCenter.attachDOMEvent(document, 'keydown', this._onKeyDown);
     }
+
+    private _onKeyDown = (event: Event): void => {
+        if (!isKeyboardEvent(event) || event.key !== 'Escape' || !this.hasSelection)
+            return;
+
+        event.preventDefault();
+        event.stopPropagation();
+        this.cancel();
+    };
 
     private _onMouseDown = (event: Event): void => {
         // Right-click opens the context menu; never start a drag-select then.
@@ -125,7 +136,12 @@ class TableRectSelection {
 
         // Shift+click: 在已有选中的基础上，把焦点移到当前单元格，形成矩形多选
         // 不重新设置 anchor，保留之前点击/拖拽的起点
-        if (event.shiftKey && this._anchor != null && this._table === position.cell.table) {
+        if (
+            event.shiftKey
+            && this._anchor != null
+            && this._table === position.cell.table
+            && this._anchor.cell !== position.cell
+        ) {
             this._focus = position;
             this._isSelecting = true;
             this._detachDragEvents();
@@ -200,8 +216,12 @@ class TableRectSelection {
     };
 
     private _freezeNativeSelection(): void {
+        // Focus first, THEN clear the document selection. Focusing a
+        // contenteditable host creates a collapsed caret at the start of the
+        // first block; clearing afterwards ensures the native caret cannot
+        // receive keyboard input while a table rectangle is selected.
+        this._muya.domNode.focus({ preventScroll: true });
         document.getSelection()?.removeAllRanges();
-        this._muya.domNode.focus();
         this._muya.editor.activeContentBlock = null;
         this._muya.ui.hideAllFloatTools();
     }
@@ -343,6 +363,37 @@ class TableRectSelection {
         this.clear();
         if (anchorContent && anchorContent.isContent())
             anchorContent.setCursor(0, 0, true);
+    }
+
+    /**
+     * The content block of the single currently selected cell, or null when
+     * the frozen selection spans multiple cells.
+     */
+    getSingleCellContent(): Nullable<TableCellContent> {
+        if (!this.isSingleCellSelected())
+            return null;
+
+        const cell = this._anchor?.cell;
+        const content = cell?.firstChild;
+        return content?.isContent() ? content as TableCellContent : null;
+    }
+
+    /**
+     * Cancel a frozen rectangle selection (Escape) and restore a normal caret
+     * at the end of the anchor cell.
+     */
+    cancel(): void {
+        if (!this.hasSelection)
+            return;
+
+        const cell = this._anchor?.cell ?? this._focus?.cell;
+        const content = cell?.firstChild;
+        this.clear();
+
+        if (content?.isContent()) {
+            const offset = content.text.length;
+            content.setCursor(offset, offset, true);
+        }
     }
 
     /** Discard the frozen selection and remove every highlight class. */

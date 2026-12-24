@@ -1,4 +1,4 @@
-import type { ITableCellState, ITableRowState, ITableState } from '../types';
+import type { IAtxHeadingState, ITableCellState, ITableRowState, ITableState } from '../types';
 import { describe, expect, it } from 'vitest';
 import { MarkdownToState } from '../markdownToState';
 import ExportMarkdown from '../stateToMarkdown';
@@ -229,5 +229,48 @@ describe('serializeTable — pipe escaping (#3563)', () => {
         // chunk" was progressive corruption across this cycle.
         const reserialized = new ExportMarkdown().generate(gen(md));
         expect(reserialized).toBe(md);
+    });
+});
+
+// P1-4: the ATX heading serializer used an unanchored hash regex
+// (`text.match(/(#{1,6})(.*)/)`), so malformed heading text such as
+// `PASTED_REAL# T` silently lost everything before the `#`, and text with no
+// match serialized the template's `undefined`. Match only a line-start marker
+// and fall back to the raw text otherwise.
+describe('serializeAtxHeading — hash marker must be anchored to line start', () => {
+    it('serializes a normal heading line', () => {
+        const state: IAtxHeadingState = {
+            name: 'atx-heading',
+            meta: { level: 2 },
+            text: '## Heading',
+        };
+
+        expect(new ExportMarkdown().generate([state])).toBe('## Heading\n');
+    });
+
+    it('preserves an unrecognized prefix instead of dropping it', () => {
+        const state: IAtxHeadingState = {
+            name: 'atx-heading',
+            meta: { level: 1 },
+            text: 'PASTED_REAL# T',
+        };
+
+        const md = new ExportMarkdown().generate([state]);
+
+        expect(md).toBe('PASTED_REAL# T\n');
+        expect(md).not.toContain('undefined');
+    });
+
+    it('writes text with no leading hash run verbatim instead of "undefined"', () => {
+        const state: IAtxHeadingState = {
+            name: 'atx-heading',
+            meta: { level: 1 },
+            text: 'plain text with # hash in the middle',
+        };
+
+        const md = new ExportMarkdown().generate([state]);
+
+        expect(md).toBe('plain text with # hash in the middle\n');
+        expect(md).not.toContain('undefined');
     });
 });

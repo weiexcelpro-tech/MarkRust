@@ -113,7 +113,7 @@ function makeAnchorBlock(
 function makeClipboard(
     anchorBlock: any,
     options: Record<string, unknown> = {},
-    tableStub: { hasSelection: boolean; getStateForCopy: () => any; clear: ReturnType<typeof vi.fn> } = {
+    tableStub: { hasSelection: boolean; getStateForCopy: () => any; getSingleCellContent?: () => any; clear: ReturnType<typeof vi.fn> } = {
         hasSelection: false,
         getStateForCopy: () => null,
         clear: vi.fn(),
@@ -316,6 +316,7 @@ describe('pasteHandler — table-cell paste guards (sub-item 4)', () => {
         const tableStub = {
             hasSelection,
             getStateForCopy: () => ({ name: 'table', children: rows }),
+            getSingleCellContent: () => (isSingleCell ? anchorBlock : null),
             clear: vi.fn(),
         };
         return makeClipboard(anchorBlock, {}, tableStub);

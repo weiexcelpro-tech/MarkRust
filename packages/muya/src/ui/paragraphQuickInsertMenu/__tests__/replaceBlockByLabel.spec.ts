@@ -363,9 +363,10 @@ describe('replaceBlockByLabel — in-editor "table" shows the grid picker (rever
 
     it('the picker handler creates a table at (row + 1) × (column + 1)', () => {
         const { muya, emit, createTable } = makeTableMuya();
+        const block = makeTableBlock();
 
         replaceBlockByLabel({
-            block: makeTableBlock(),
+            block,
             muya,
             label: 'table',
         });
@@ -376,8 +377,13 @@ describe('replaceBlockByLabel — in-editor "table" shows the grid picker (rever
         handler(2, 3);
 
         expect(createTable).toHaveBeenCalledTimes(1);
-        // The picker always replaces its disposable trigger block.
-        expect(createTable).toHaveBeenCalledWith({ rows: 3, columns: 4 }, { replace: true });
+        // The picker always replaces its disposable trigger block, and must
+        // explicitly target the block the picker was opened for (the caret can
+        // be in a different block, e.g. paragraph front-menu hover).
+        expect(createTable).toHaveBeenCalledWith(
+            { rows: 3, columns: 4 },
+            { replace: true, block },
+        );
     });
 
     it('falls back to the block DOM node as the reference when the cursor has no coords', () => {
@@ -390,6 +396,86 @@ describe('replaceBlockByLabel — in-editor "table" shows the grid picker (rever
         // happy-dom yields no selection coords, so `getCursorReference()` is
         // null and the fallback is the block's own DOM node.
         expect(reference).toBe((block as unknown as { domNode: HTMLElement }).domNode);
+    });
+
+    it('anchors the picker to the target block even when DOM selection is elsewhere', () => {
+        const { muya, emit, createTable } = makeTableMuya();
+        const block = makeTableBlock();
+        const outsideAnchor = document.createElement('span');
+        document.body.appendChild(outsideAnchor);
+        const rect = outsideAnchor.getBoundingClientRect();
+        const range = {
+            cloneRange() {
+                return this;
+            },
+            getClientRects() {
+                return [rect] as unknown as DOMRectList;
+            },
+        };
+        const selectionSpy = vi.spyOn(document, 'getSelection').mockReturnValue({
+            anchorNode: outsideAnchor,
+            rangeCount: 1,
+            getRangeAt: () => range,
+        } as unknown as Selection);
+
+        try {
+            replaceBlockByLabel({ block, muya, label: 'table' });
+
+            const reference = emit.mock.calls[0][2];
+            // A cursor reference exists (the mocked selection has client
+            // rects), but it belongs to another block — the front-menu target
+            // block must still own the picker anchor.
+            expect(reference).toBe(
+                (block as unknown as { domNode: HTMLElement }).domNode,
+            );
+
+            const handler = emit.mock.calls[0][3] as (row: number, column: number) => void;
+            handler(1, 2);
+            expect(createTable).toHaveBeenCalledWith(
+                { rows: 2, columns: 3 },
+                { replace: true, block },
+            );
+        }
+        finally {
+            selectionSpy.mockRestore();
+            outsideAnchor.remove();
+        }
+    });
+
+    it('keeps the caret reference when the caret is inside the target block (/table path)', () => {
+        const { muya, emit } = makeTableMuya();
+        const block = makeTableBlock();
+        const blockDomNode = (block as unknown as { domNode: HTMLElement }).domNode;
+        const insideAnchor = document.createElement('span');
+        blockDomNode.appendChild(insideAnchor);
+        const rect = insideAnchor.getBoundingClientRect();
+        const range = {
+            startContainer: insideAnchor,
+            cloneRange() {
+                return this;
+            },
+            getClientRects() {
+                return [rect] as unknown as DOMRectList;
+            },
+        };
+        const selectionSpy = vi.spyOn(document, 'getSelection').mockReturnValue({
+            anchorNode: insideAnchor,
+            rangeCount: 1,
+            getRangeAt: () => range,
+        } as unknown as Selection);
+
+        try {
+            replaceBlockByLabel({ block, muya, label: 'table' });
+
+            const reference = emit.mock.calls[0][2] as {
+                getBoundingClientRect: () => DOMRect;
+            };
+            expect(reference).not.toBe(blockDomNode);
+            expect(reference.getBoundingClientRect()).toBe(rect);
+        }
+        finally {
+            selectionSpy.mockRestore();
+        }
     });
 });
 

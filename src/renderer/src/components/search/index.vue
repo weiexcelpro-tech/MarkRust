@@ -245,10 +245,10 @@ const toggleCtrl = (ctrl: 'isCaseSensitive' | 'isWholeWord' | 'isRegexp') => {
   searchFn()
 }
 
-const listenFind = () => {
-  prefillFromSelection()
-  showSearch.value = true
-  type.value = 'search'
+// Both Find and Replace open the same bar, so they must also focus the search
+// input and (re)run the current query. Without this, Ctrl+H/Ctrl+R left focus
+// in the editor and keystrokes went into the document.
+const focusSearchAndRun = () => {
   nextTick(() => {
     search.value?.focus()
     if (searchValue.value) {
@@ -257,10 +257,18 @@ const listenFind = () => {
   })
 }
 
+const listenFind = () => {
+  prefillFromSelection()
+  showSearch.value = true
+  type.value = 'search'
+  focusSearchAndRun()
+}
+
 const listenReplace = () => {
   prefillFromSelection()
   showSearch.value = true
   type.value = 'replace'
+  focusSearchAndRun()
 }
 
 const listenFindNext = () => {

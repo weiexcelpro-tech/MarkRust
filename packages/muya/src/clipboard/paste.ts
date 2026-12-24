@@ -545,6 +545,42 @@ interface IPasteData {
     pasteType: PasteType;
 }
 
+/**
+ * Paste over a frozen table-cell selection. The clipboard pipeline deliberately
+ * scopes a single selected cell to that cell and cancels a multi-cell paste
+ * (legacy muyajs behavior). This path must not depend on the DOM text
+ * selection because a frozen table rectangle clears it to keep native editing
+ * out of the underlying blocks.
+ */
+async function pasteIntoSelectedTableCell(clipboard: Clipboard, data: IPasteData): Promise<void> {
+    const content = clipboard.selection.table.getSingleCellContent();
+    if (!content)
+        return;
+
+    const { bulletListMarker } = clipboard.muya.options;
+    const text = data.text.replace(/\r\n?/g, '\n');
+    let { html } = data;
+
+    if (URL_REG.test(text) && !/\s/.test(text) && !html)
+        html = `<a href="${text}">${text}</a>`;
+
+    if (!html && isStandaloneTableHtml(text))
+        html = text;
+
+    html = await normalizePastedHTML(html, { preserveBareUrlLinks: false });
+    const copyType = getCopyTextType(html, text, data.pasteType);
+    const markdown = /html|text/.test(copyType)
+        ? (copyType === 'html'
+                ? new HtmlToMarkdown({ bulletListMarker }).generate(html)
+                : text)
+        : text;
+
+    clipboard.selection.table.clear();
+    content.text = markdown.trim().replace(/\n/g, '<br/>');
+    const offset = content.text.length;
+    content.setCursor(offset, offset, true);
+}
+
 // The paste pipeline, decoupled from the DOM `paste` event so it can be driven
 // either by a trusted paste event (`pasteSelection`) or by an explicit
 // clipboard read (`pastePlainText`). The latter exists because Chromium removed
@@ -560,6 +596,11 @@ async function applyPaste(clipboard: Clipboard, data: IPasteData): Promise<void>
     // (now absent) text selection.
     if (clipboard.selection.image && await tryReplaceSelectedImage(clipboard, data.imageFile))
         return;
+
+    if (clipboard.selection.table?.hasSelection) {
+        await pasteIntoSelectedTableCell(clipboard, data);
+        return;
+    }
 
     const selection = clipboard.selection.getSelection();
     if (!selection)

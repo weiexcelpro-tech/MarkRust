@@ -3,6 +3,7 @@ import bus from '../bus'
 import { delay, isOsx } from '@/util'
 import { isUpdatable } from './utils'
 import getCommandDescriptionById from './descriptions'
+import { isSourceCodeModeActive } from '../util/editorMode'
 import { t } from '../i18n'
 
 export { default as FileEncodingCommand } from './fileEncoding'
@@ -54,7 +55,12 @@ export class RootCommand {
 }
 
 const focusEditorAndExecute = (fn: () => void): void => {
-  setTimeout(() => bus.emit('editor-focus'), 10)
+  // Never pull focus into the hidden WYSIWYG instance while source mode is
+  // active. The command itself still runs so sourceCode.vue keeps handling
+  // undo/redo and the other source-mode actions unchanged.
+  if (!isSourceCodeModeActive()) {
+    setTimeout(() => bus.emit('editor-focus'), 10)
+  }
   setTimeout(() => fn(), 150)
 }
 
@@ -176,6 +182,16 @@ const commands: CommandDescriptor[] = [
   // --------------------------------------------------------------------------
   // Edit
 
+  {
+    id: 'edit.select-all',
+    execute: async() => {
+      // Both editor.vue (Muya, table-aware) and sourceCode.vue (CodeMirror)
+      // listen for `selectAll`; each ignores the event while the other mode is
+      // active. Do not use focusEditorAndExecute here: source mode must not
+      // focus the hidden WYSIWYG editor.
+      bus.emit('selectAll', 'selectAll')
+    }
+  },
   {
     id: 'edit.undo',
     execute: async() => {

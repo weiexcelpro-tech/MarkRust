@@ -205,16 +205,23 @@ class TableCellContent extends Format {
         const { start, end } = this.getCursor()!;
         const previousContentBlock = this.previousContentInContext();
 
+        if (this._caretOffsetOnInlineImage() != null) {
+            return super.backspaceHandler(event);
+        }
+
         if (start.offset !== 0 || start.offset !== end.offset)
             return super.backspaceHandler(event);
 
         event.preventDefault();
         event.stopPropagation();
 
+        // Only an EMPTY table may collapse into the surrounding paragraph. A
+        // non-empty leading table must not be destroyed just because the caret
+        // is at the start of its first cell.
         if (
-            !previousContentBlock
-            || (previousContentBlock.blockName !== 'table.cell.content'
-                && this.table.isEmpty())
+            this.table.isEmpty()
+            && (!previousContentBlock
+                || previousContentBlock.blockName !== 'table.cell.content')
         ) {
             const state = {
                 name: 'paragraph',
@@ -227,7 +234,7 @@ class TableCellContent extends Format {
             this.table.replaceWith(newParagraphBlock);
             newParagraphBlock.firstChild.setCursor(0, 0);
         }
-        else {
+        else if (previousContentBlock) {
             const offset = previousContentBlock.text.length;
             previousContentBlock.setCursor(offset, offset, true);
         }

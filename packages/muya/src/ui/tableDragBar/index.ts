@@ -162,6 +162,7 @@ export class TableDragBar extends BaseFloat {
     private _mouseTimer: ReturnType<typeof setTimeout> | null = null;
     private _dragEventIds: string[] = [];
     private _isDragTableBar: boolean = false;
+    private _dropScheduled: boolean = false;
     private _barType: 'bottom' | 'right' | null = null;
     private _dragInfo: IDragInfo | null = null;
 
@@ -225,26 +226,48 @@ export class TableDragBar extends BaseFloat {
         eventCenter.attachDOMEvent(document.body, 'mousemove', handler);
         eventCenter.attachDOMEvent(container!, 'mousedown', this._mousedown);
         eventCenter.attachDOMEvent(container!, 'mouseup', this._mouseup);
+        // A press released outside the bar never reaches the container handler.
+        // Cancel the 300ms timer in the capture phase so no target can swallow
+        // the mouseup and leave a delayed `_startDrag` pending.
+        eventCenter.attachDOMEvent(document, 'mouseup', this._mouseupOutsideBar, true);
     }
+
+    private _mouseupOutsideBar = (event: Event) => {
+        if (!this._mouseTimer)
+            return;
+
+        const { target } = event;
+        // A mouseup on the bar itself is handled by `_mouseup`, which cancels
+        // the timer and opens the row/column menu.
+        if (this.container && target instanceof Node && this.container.contains(target))
+            return;
+
+        clearTimeout(this._mouseTimer);
+        this._mouseTimer = null;
+    };
 
     private _mousedown = (event: Event) => {
         event.preventDefault();
         event.stopPropagation();
-        this._mouseTimer = setTimeout(() => {
-            this._startDrag(event);
+        if (this._mouseTimer) {
+            clearTimeout(this._mouseTimer);
             this._mouseTimer = null;
+        }
+        this._mouseTimer = setTimeout(() => {
+            this._mouseTimer = null;
+            this._startDrag(event);
         }, 300);
     };
 
     private _mouseup = (event: Event) => {
         event.preventDefault();
         event.stopPropagation();
-        const { container, _barType: barType } = this;
-        const { eventCenter } = this.muya;
 
         if (this._mouseTimer) {
             clearTimeout(this._mouseTimer);
             this._mouseTimer = null;
+            const { container, _barType: barType } = this;
+            const { eventCenter } = this.muya;
             // B07-1 修复：bottom 拖拽条（列操作入口）此前不 emit
             // 'muya-table-bar'，toolList.bottom 的插入/删除列菜单永远打不开。
             // 现在 bottom/right 两种 barType 都弹出对应菜单（列/行操作）。
@@ -259,12 +282,22 @@ export class TableDragBar extends BaseFloat {
                     block: this._block,
                 });
             }
+            return;
+        }
+
+        // If the 300ms timer already fired, the mouseup may have been handled
+        // in the document capture phase. Keep this fallback so releasing on the
+        // bar cannot leave the drag state / document listeners behind.
+        if (this._dragInfo) {
+            this._docMouseup(event);
         }
     };
 
     private _startDrag(event: Event) {
         event.preventDefault();
         if (!isMouseEvent(event) || !this._block || !this._barType)
+            return;
+        if (this._dropScheduled)
             return;
 
         const { table } = this._block;
@@ -295,12 +328,14 @@ export class TableDragBar extends BaseFloat {
 
         this._dragEventIds.push(
             eventCenter.attachDOMEvent(document, 'mousemove', this._docMousemove),
-            eventCenter.attachDOMEvent(document, 'mouseup', this._docMouseup),
+            // Capture so a target that stops the bubble phase cannot leave the
+            // drag active / listeners attached.
+            eventCenter.attachDOMEvent(document, 'mouseup', this._docMouseup, true),
         );
     }
 
     private _docMousemove = (event: Event) => {
-        if (!this._dragInfo || !isMouseEvent(event))
+        if (!this._dragInfo || this._dropScheduled || !isMouseEvent(event))
             return;
 
         const { barType } = this._dragInfo;
@@ -319,15 +354,24 @@ export class TableDragBar extends BaseFloat {
     private _docMouseup = (event: Event) => {
         event.preventDefault();
 
+        if (!this._dragInfo || this._dropScheduled)
+            return;
+
         const { eventCenter } = this.muya;
 
         for (const id of this._dragEventIds)
             eventCenter.detachDOMEvent(id);
 
         this._dragEventIds = [];
-        if (!this._isDragTableBar)
+        if (!this._isDragTableBar) {
+            // The press timer fired but the pointer never crossed the drag
+            // threshold: clean up every drag field instead of leaving a stale
+            // `_dragInfo` that later mouseups could act on.
+            this._resetDragTableBar();
             return;
+        }
 
+        this._dropScheduled = true;
         this._setDropTargetStyle();
 
         // The drop animation need 300ms.
@@ -526,6 +570,7 @@ export class TableDragBar extends BaseFloat {
     private _resetDragTableBar = () => {
         this._dragInfo = null;
         this._isDragTableBar = false;
+        this._dropScheduled = false;
     };
 
     private _render(barType: BarType) {

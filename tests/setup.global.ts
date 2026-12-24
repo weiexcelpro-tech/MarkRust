@@ -14,4 +14,28 @@ if (!g.process.env.NODE_ENV) {
   g.process.env.NODE_ENV = 'test'
 }
 
+// Node 26 exposes no localStorage unless `--localstorage-file` is supplied, and
+// happy-dom does not always install one into the global scope used by the
+// renderer stores. A minimal in-memory implementation keeps the store import
+// chain (layout.ts reads `localStorage.getItem` at module scope) testable with
+// the plain `vitest run` command.
+if (typeof g.localStorage === 'undefined') {
+  const storage = new Map<string, string>()
+  const localStorageShim = {
+    get length() {
+      return storage.size
+    },
+    clear: () => storage.clear(),
+    getItem: (key: string) => (storage.has(key) ? storage.get(key)! : null),
+    key: (index: number) => [...storage.keys()][index] ?? null,
+    removeItem: (key: string) => storage.delete(key),
+    setItem: (key: string, value: string) => storage.set(key, String(value))
+  }
+  Object.defineProperty(g, 'localStorage', {
+    value: localStorageShim,
+    configurable: true,
+    writable: true
+  })
+}
+
 export {}

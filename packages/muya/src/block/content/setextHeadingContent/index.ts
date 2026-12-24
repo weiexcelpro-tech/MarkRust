@@ -71,6 +71,10 @@ class SetextHeadingContent extends Format {
 
     override backspaceHandler(event: Event) {
         const { start, end } = this.getCursor()!;
+        if (this._caretOffsetOnInlineImage() != null) {
+            super.backspaceHandler(event);
+            return;
+        }
         if (start.offset === 0 && end.offset === 0)
             this.convertToParagraph(true);
         else

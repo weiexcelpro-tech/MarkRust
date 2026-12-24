@@ -59,6 +59,109 @@ const INLINE_UPDATE_FRAGMENTS = [
 
 const INLINE_UPDATE_REG = new RegExp(INLINE_UPDATE_FRAGMENTS.join('|'), 'i');
 
+interface IInlineMarkerRange {
+    start: number;
+    end: number;
+}
+
+/**
+ * Raw markdown ranges occupied by invisible inline-format delimiters. The
+ * caret can land inside these ranges because DOM markers are rendered with
+ * zero width; Backspace there must delete the previous visible character, not
+ * chop a `*`/`]`/backtick out of the markdown.
+ */
+function getInlineMarkerRanges(token: Token): IInlineMarkerRange[] {
+    const { range } = token;
+    const push = (ranges: IInlineMarkerRange[], start: number, end: number) => {
+        if (end > start)
+            ranges.push({ start, end });
+    };
+
+    switch (token.type) {
+        case 'strong':
+        case 'em':
+        case 'del': {
+            const markerLen = token.marker.length;
+            if (!markerLen)
+                return [];
+            return [
+                { start: range.start, end: range.start + markerLen },
+                { start: range.end - markerLen, end: range.end },
+            ];
+        }
+
+        case 'inline_code':
+        case 'inline_math':
+        case 'super_sub_script': {
+            const markerLen = token.marker.length;
+            if (!markerLen)
+                return [];
+            return [
+                { start: range.start, end: range.start + markerLen },
+                { start: range.end - markerLen, end: range.end },
+            ];
+        }
+
+        case 'link': {
+            const openLen = token.marker.length;
+            const anchorEnd = range.start + openLen + token.anchor.length;
+            const ranges: IInlineMarkerRange[] = [];
+            push(ranges, range.start, range.start + openLen);
+            push(ranges, anchorEnd, range.end);
+            return ranges;
+        }
+
+        case 'reference_link': {
+            const anchorEnd = range.start + 1 + token.anchor.length;
+            const ranges: IInlineMarkerRange[] = [];
+            push(ranges, range.start, range.start + 1);
+            push(ranges, anchorEnd, range.end);
+            return ranges;
+        }
+
+        case 'html_tag': {
+            if (!token.openTag || !token.closeTag)
+                return [];
+            const ranges: IInlineMarkerRange[] = [];
+            push(ranges, range.start, range.start + token.openTag.length);
+            push(ranges, range.end - token.closeTag.length, range.end);
+            return ranges;
+        }
+
+        case 'auto_link': {
+            if (!token.raw.startsWith('<') || !token.raw.endsWith('>'))
+                return [];
+            return [
+                { start: range.start, end: range.start + 1 },
+                { start: range.end - 1, end: range.end },
+            ];
+        }
+
+        default:
+            return [];
+    }
+}
+
+function collectInlineMarkerRanges(tokens: Token[], ranges: IInlineMarkerRange[] = []): IInlineMarkerRange[] {
+    for (const token of tokens) {
+        ranges.push(...getInlineMarkerRanges(token));
+        if ('children' in token && Array.isArray(token.children))
+            collectInlineMarkerRanges(token.children, ranges);
+    }
+    return ranges;
+}
+
+function isMarkerIndex(index: number, ranges: IInlineMarkerRange[]): boolean {
+    return ranges.some(range => index >= range.start && index < range.end);
+}
+
+function previousVisibleCharIndex(offset: number, ranges: IInlineMarkerRange[]): number {
+    let index = offset - 1;
+    while (index >= 0 && isMarkerIndex(index, ranges))
+        index--;
+    return index;
+}
+
 // Offset of the cursor relative to a symmetric/asymmetric marker pair
 // (strong/em/code/math/html_tag). `open`/`close` are the opening/closing
 // marker lengths; for the symmetric inline markers they are equal.
@@ -1331,6 +1434,24 @@ class Format extends Content {
         // `contenteditable=false` inline image; resolve the real offset from the
         // DOM so the scan can match the image token like any other caret.
         const offset = this._caretOffsetOnInlineImage() ?? start.offset;
+
+        // The caret may sit inside an invisible markdown delimiter (for
+        // example between the two `*` of `**strong**`) because the markers are
+        // rendered at zero width. Delete the previous visible character and
+        // leave every delimiter intact instead of corrupting the markdown.
+        const markerRanges = collectInlineMarkerRanges(tokens);
+        if (offset > 0 && isMarkerIndex(offset - 1, markerRanges)) {
+            event.preventDefault();
+            event.stopPropagation();
+            const deleteIndex = previousVisibleCharIndex(offset, markerRanges);
+            if (deleteIndex >= 0) {
+                this.text
+                    = text.substring(0, deleteIndex) + text.substring(deleteIndex + 1);
+                this.setCursor(deleteIndex, deleteIndex, true);
+            }
+            return;
+        }
+
         const { needRender, imageToken, referenceImageToken }
             = this._scanBackspaceTokens(tokens, offset);
 
@@ -1420,7 +1541,7 @@ class Format extends Content {
     // scan treats it like any other caret-after-image. When other content
     // follows the image the caret lands in that content (a reliable offset), so
     // this returns null and the raw caret offset is used.
-    private _caretOffsetOnInlineImage(): number | null {
+    protected _caretOffsetOnInlineImage(): number | null {
         const selection = document.getSelection();
         if (!selection || selection.rangeCount === 0 || !selection.isCollapsed)
             return null;
@@ -1482,6 +1603,16 @@ class Format extends Content {
         this.muya.editor.history.markInputBoundary('deleteContentForward', null);
 
         const nextBlock = this.nextContentInContext();
+        // A table cell must never absorb the paragraph that follows the table:
+        // moving out of the cell is fine, merging the two structures is not.
+        if (
+            this.blockName === 'table.cell.content'
+            && nextBlock?.blockName === 'paragraph.content'
+        ) {
+            event.preventDefault();
+            nextBlock.setCursor(0, 0, true);
+            return;
+        }
         if (!nextBlock || nextBlock.blockName !== 'paragraph.content') {
             // If the next block is code content or table cell, nothing need to do.
             event.preventDefault();

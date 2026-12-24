@@ -128,6 +128,10 @@ const editorStore = useEditorStore()
 const preferencesStore = usePreferencesStore()
 
 let searcherCancelCallback: (() => void) | null = null
+// Monotonic id for the latest directory search. Cancelled/superseded searches
+// can still resolve their Promise (cancel resolves through onCancelled), so
+// every callback must check this token before mutating shared UI state.
+let latestSearchRequestId = 0
 const ripgrepDirectorySearcher = new RipgrepDirectorySearcher()
 
 const keyword = ref('')
@@ -179,6 +183,8 @@ const search = (): void => {
   }
 
   const { pathname: rootDirectoryPath } = projectTree.value
+  const requestId = ++latestSearchRequestId
+  const isLatestRequest = (): boolean => requestId === latestSearchRequestId
 
   if (searcherRunning.value && searcherCancelCallback) {
     searcherCancelCallback()
@@ -202,12 +208,13 @@ const search = (): void => {
   // `.then().catch()` (which is a plain `Promise<void>` and loses `cancel`).
   const cancellable = ripgrepDirectorySearcher.search([rootDirectoryPath], keyword.value, {
     didMatch: (res: unknown) => {
-      if (canceled) return
+      if (canceled || !isLatestRequest()) return
       newSearchResult.push(res as SearchResult)
     },
     didSearchPaths: (numPathsFound: unknown) => {
+      if (canceled || !isLatestRequest()) return
       // More than 100 files with (multiple) matches were found.
-      if (!canceled && typeof numPathsFound === 'number' && numPathsFound > 100) {
+      if (typeof numPathsFound === 'number' && numPathsFound > 100) {
         canceled = true
         cancellable.cancel()
         searchErrorString.value = t('search.searchLimited', { count: 100 })
@@ -232,6 +239,9 @@ const search = (): void => {
 
   cancellable
     .then(() => {
+      // A newer search (or an empty-keyword reset) superseded this one while it
+      // was in flight: do not overwrite the new results / cancel handle.
+      if (!isLatestRequest()) return
       searchResult.value = newSearchResult
       searcherRunning.value = false
       searcherCancelCallback = null
@@ -240,6 +250,7 @@ const search = (): void => {
     .catch((err) => {
       canceled = true
       cancellable.cancel()
+      if (!isLatestRequest()) return
       log.error('Error while searching in directory:', err)
       searchResult.value = []
       searcherRunning.value = false
@@ -247,7 +258,9 @@ const search = (): void => {
       stopShowSearchCancelAreaTimer()
     })
 
-  searcherCancelCallback = cancellable.cancel.bind(cancellable)
+  if (isLatestRequest()) {
+    searcherCancelCallback = cancellable.cancel.bind(cancellable)
+  }
 }
 
 const handleFindInFolder = (executeSearch: boolean | unknown = true): void => {

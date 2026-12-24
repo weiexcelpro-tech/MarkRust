@@ -113,8 +113,40 @@ fn copy_dir_recursive(src: &Path, dest: &Path) -> AppResult<()> {
 /// 移动文件或目录。跨盘符时 fallback 到 copy + delete。
 ///
 /// Windows 上跨卷 rename 返回 ERROR_NOT_SAME_DEVICE (17)，需要手动回退。
+///
+/// 安全约束（P0-8）：
+/// - 源与目标指向同一路径时视为 no-op；
+/// - 目标已是另一个已存在路径时拒绝覆盖（Linux/macOS 的 `rename` 会静默
+///   覆盖已有文件，必须先拦截）。前端也会预检，这里是底层兜底；检查与
+///   rename 之间仍存在极小的 TOCTOU 窗口。
 #[tauri::command]
 pub fn fs_move(src: String, dest: String) -> AppResult<()> {
+    let src_path = Path::new(&src);
+    let dest_path = Path::new(&dest);
+
+    // 源与目标相同：no-op（即使源不存在也不报错，符合“同一路径”语义）。
+    let same_path = src_path == dest_path
+        || match (std::fs::canonicalize(src_path), std::fs::canonicalize(dest_path)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        };
+    if same_path {
+        return Ok(());
+    }
+
+    if !src_path.exists() {
+        return Err(AppError::PathNotFound(format!(
+            "cannot move '{src}': source does not exist"
+        )));
+    }
+
+    // 目标已存在且不是源本身：拒绝覆盖，避免静默丢失现有文件/目录。
+    if dest_path.exists() {
+        return Err(AppError::Other(format!(
+            "Refusing to overwrite existing path: {dest}"
+        )));
+    }
+
     match std::fs::rename(&src, &dest) {
         Ok(()) => Ok(()),
         Err(e) => {
@@ -123,14 +155,12 @@ pub fn fs_move(src: String, dest: String) -> AppResult<()> {
             if !is_cross_device {
                 return Err(e.into());
             }
-            let src_path = Path::new(&src);
-            let dest_path = PathBuf::from(&dest);
             let metadata = std::fs::metadata(src_path)?;
             if metadata.is_dir() {
-                copy_dir_recursive(src_path, &dest_path)?;
+                copy_dir_recursive(src_path, dest_path)?;
                 std::fs::remove_dir_all(src_path)?;
             } else {
-                std::fs::copy(src_path, &dest_path)?;
+                std::fs::copy(src_path, dest_path)?;
                 std::fs::remove_file(src_path)?;
             }
             Ok(())
@@ -862,6 +892,74 @@ mod tests {
         std::fs::write(src.path(), b"payload").unwrap();
         fs_copy(src.path_str(), dest.path_str()).expect("copy must succeed");
         assert_eq!(std::fs::read(dest.path()).unwrap(), b"payload");
+    }
+
+    #[test]
+    fn fs_move_moves_file_to_new_path() {
+        let src = TempGuard::file("mt_test_fs_move_src.txt");
+        let dest = TempGuard::file("mt_test_fs_move_dest.txt");
+        std::fs::write(src.path(), b"moved payload").unwrap();
+        fs_move(src.path_str(), dest.path_str()).expect("move must succeed");
+        assert!(!src.path().exists(), "source must be gone after move");
+        assert_eq!(std::fs::read(dest.path()).unwrap(), b"moved payload");
+    }
+
+    #[test]
+    fn fs_move_same_source_and_destination_is_noop() {
+        let guard = TempGuard::file("mt_test_fs_move_same.txt");
+        std::fs::write(guard.path(), b"keep me").unwrap();
+        let path = guard.path_str();
+        fs_move(path.clone(), path).expect("same-path move must be a no-op");
+        assert_eq!(std::fs::read(guard.path()).unwrap(), b"keep me");
+    }
+
+    #[test]
+    fn fs_move_refuses_to_overwrite_existing_file() {
+        let src = TempGuard::file("mt_test_fs_move_overwrite_src.txt");
+        let dest = TempGuard::file("mt_test_fs_move_overwrite_dest.txt");
+        std::fs::write(src.path(), b"source content").unwrap();
+        std::fs::write(dest.path(), b"existing content").unwrap();
+
+        let err = fs_move(src.path_str(), dest.path_str())
+            .expect_err("moving over an existing file must be rejected");
+        assert!(
+            err.to_string().to_lowercase().contains("overwrite"),
+            "unexpected error: {err}"
+        );
+        // 两边内容都不能被破坏。
+        assert_eq!(std::fs::read(src.path()).unwrap(), b"source content");
+        assert_eq!(std::fs::read(dest.path()).unwrap(), b"existing content");
+    }
+
+    #[test]
+    fn fs_move_refuses_to_overwrite_existing_directory() {
+        let src = TempGuard::dir("mt_test_fs_move_dir_overwrite_src");
+        let dest = TempGuard::dir("mt_test_fs_move_dir_overwrite_dest");
+        std::fs::write(src.path().join("a.md"), b"a").unwrap();
+        std::fs::write(dest.path().join("b.md"), b"b").unwrap();
+
+        fs_move(src.path_str(), dest.path_str())
+            .expect_err("moving over an existing directory must be rejected");
+        assert!(src.path().join("a.md").exists());
+        assert!(dest.path().join("b.md").exists());
+    }
+
+    #[test]
+    fn fs_move_missing_source_is_reported() {
+        let dest = TempGuard::file("mt_test_fs_move_missing_dest.txt");
+        let missing = std::env::temp_dir().join("mt_test_fs_move_missing_src.txt");
+        let _ = std::fs::remove_file(&missing);
+        let err = fs_move(
+            missing.to_string_lossy().into_owned(),
+            dest.path_str(),
+        )
+        .expect_err("missing source must fail");
+        assert!(
+            err.to_string().to_lowercase().contains("not found")
+                || err.to_string().to_lowercase().contains("does not exist"),
+            "unexpected error: {err}"
+        );
+        assert!(!dest.path().exists());
     }
 }
 

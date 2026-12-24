@@ -6,6 +6,7 @@
 import commands, { type CommandDescriptor } from './commands'
 import bus from './bus'
 import { localEmit } from './tauri-bridge'
+import { isSourceCodeModeActive } from './util/editorMode'
 import { getVersion } from '@tauri-apps/api/app'
 
 // Electron checkbox 菜单项 ID → renderer view mode 名称
@@ -71,6 +72,13 @@ export const handleMenuClick = (id: string): void => {
 
   const formatType = FORMAT_MENU_MAP[id]
   if (formatType) {
+    // Source mode owns a separate CodeMirror document; formatting the hidden
+    // WYSIWYG instance would emit a stale json-change that overwrites the
+    // uncommitted source edits (and steals focus on menu actions).
+    if (isSourceCodeModeActive()) {
+      console.log('[menuBridge] format ignored in source-code mode:', formatType)
+      return
+    }
     console.log('[menuBridge] format:', formatType)
     localEmit('mt::editor-format-action', { type: formatType })
     return

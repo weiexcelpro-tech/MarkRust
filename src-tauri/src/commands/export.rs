@@ -1670,6 +1670,9 @@ mod tests {
         assert_eq!(result, Some(PathBuf::from(cleaned)));
     }
 
+    // Windows-drive-letter semantics: on Linux `C:\...` is a relative path, so
+    // this must only run on Windows (the production target for this code path).
+    #[cfg(target_os = "windows")]
     #[test]
     fn resolve_image_path_asset_protocol_absolute() {
         let result = resolve_image_path(

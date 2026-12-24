@@ -33,6 +33,8 @@ vi.mock('@tauri-apps/api/app', () => ({
 // 即 menuBridge 内部 findCommand() 所查询的数据。
 import commands from '../../src/renderer/src/commands'
 import bus from '../../src/renderer/src/bus'
+import { createPinia, setActivePinia } from 'pinia'
+import { usePreferencesStore } from '../../src/renderer/src/store/preferences'
 
 // 捕获 'mt::menu::click' 注册回调；menuBridge 在模块加载时即注册。
 let menuClickHandler: ((_event: unknown, payload: unknown) => void) | undefined
@@ -235,6 +237,20 @@ describe('menuBridge — FORMAT_MENU_MAP', () => {
       expect(localEmitMock).toHaveBeenCalledWith('mt::editor-format-action', { type: formatType })
     })
   }
+})
+
+describe('menuBridge — source-code mode guard', () => {
+  it('source mode blocks format menu actions aimed at the hidden WYSIWYG editor', () => {
+    setActivePinia(createPinia())
+    const preferences = usePreferencesStore()
+    preferences.sourceCode = true
+    try {
+      menuClickHandler!({}, { id: 'strongMenuItem' })
+      expect(localEmitMock).not.toHaveBeenCalled()
+    } finally {
+      preferences.sourceCode = false
+    }
+  })
 })
 
 // ============================================================================

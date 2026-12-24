@@ -58,6 +58,15 @@ export function insertFrontMatterAtStart(muya: Muya): boolean {
     return true;
 }
 
+function isSelectionInsideBlock(block: Parent): boolean {
+    const anchorNode = document.getSelection()?.anchorNode ?? null;
+    const blockDomNode = block.domNode;
+    if (!anchorNode || !blockDomNode)
+        return false;
+
+    return blockDomNode === anchorNode || blockDomNode.contains(anchorNode);
+}
+
 /**
  * Show the in-editor table grid picker. The in-editor "table" insert (the `/`
  * quick-insert menu and the paragraph front-menu) must offer a hover-grid
@@ -66,21 +75,30 @@ export function insertFrontMatterAtStart(muya: Muya): boolean {
  * dispatched callback with the zero-based `(row, column)` the user picked, so
  * the table is created at `row + 1 × column + 1` to match legacy semantics.
  *
- * The float anchors to the caret (`getCursorReference`); when the cursor has
- * no coords (e.g. the front-menu took focus) it falls back to the block's DOM
- * node. No-op if neither is available.
+ * The float anchors to the target block, not unconditionally to the caret:
+ * when the paragraph front-menu is opened for a hovered block, the caret can
+ * still live in a different block. For the `/table` quick-insert path the
+ * caret is inside the target block, so the caret reference is still used for
+ * the familiar placement. No-op if neither reference is available.
  */
 export function showTablePicker(muya: Muya, block: Parent) {
     const { eventCenter } = muya;
-    const reference = getCursorReference() ?? block.domNode;
+    const reference = (isSelectionInsideBlock(block) ? getCursorReference() : null)
+        ?? block.domNode
+        ?? getCursorReference();
     if (!reference)
         return;
 
     const handler = (row: number, column: number) => {
         // The picker's trigger block (a `/table` quick-insert line or the empty
         // paragraph the front-menu offers) is disposable, so always replace it
-        // rather than inserting the table below it.
-        muya.createTable({ rows: row + 1, columns: column + 1 }, { replace: true });
+        // rather than inserting the table below it. Pass the block explicitly:
+        // `createTable` otherwise resolves its target from the caret, which is
+        // not necessarily the block this picker was opened for.
+        muya.createTable(
+            { rows: row + 1, columns: column + 1 },
+            { replace: true, block },
+        );
     };
 
     eventCenter.emit('muya-table-picker', { row: -1, column: -1 }, reference, handler);

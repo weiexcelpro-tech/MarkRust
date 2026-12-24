@@ -8,6 +8,24 @@ import { getImageInfo, getImageSrc } from '../utils/image';
 import { findContentDOM } from './dom';
 import { SelectionType } from './types';
 
+// Keydowns aimed at form controls (e.g. the image-edit inputs) or at a
+// floating layer (image editor, image toolbar, link tools, ...) must not be
+// interpreted as image-selection shortcuts. The editor's own contenteditable
+// node is intentionally *not* in this list: Space/Backspace/Delete on a
+// selected inline image still preview/delete it.
+const SUPPRESSED_TARGET_SELECTOR = 'input, textarea, select';
+const FLOATING_TARGET_SELECTOR = '.mu-float-wrapper, .mu-float-container, .mu-image-selector-wrapper';
+
+function isSuppressedShortcutTarget(target: EventTarget | null): boolean {
+    if (!isHTMLElement(target))
+        return false;
+
+    return Boolean(
+        target.closest(SUPPRESSED_TARGET_SELECTOR)
+        || target.closest(FLOATING_TARGET_SELECTOR),
+    );
+}
+
 class ImageSelection {
     selected: IImageSelectionData | null = null;
 
@@ -40,6 +58,9 @@ class ImageSelection {
 
     private _handleKeydown = (event: Event): void => {
         if (!isKeyboardEvent(event))
+            return;
+
+        if (isSuppressedShortcutTarget(event.target))
             return;
 
         const { key } = event;

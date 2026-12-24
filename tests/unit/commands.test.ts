@@ -151,6 +151,7 @@ describe('commands 注册表 — 关键命令存在', () => {
     'file.close-tab',
     'edit.undo',
     'edit.redo',
+    'edit.select-all',
     'edit.find',
     'paragraph.heading-1',
     'format.strong',

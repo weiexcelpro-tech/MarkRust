@@ -971,8 +971,14 @@ export class Muya {
         cursorBlock?.setCursor(0, 0, true);
     }
 
-    createTable({ rows, columns }: { rows: number; columns: number }, { replace = false }: { replace?: boolean } = {}) {
-        const block = this._immediateBlockAtCursor();
+    createTable(
+        { rows, columns }: { rows: number; columns: number },
+        { replace = false, block: targetBlock }: { replace?: boolean; block?: Parent } = {},
+    ) {
+        // `block` lets callers that know their target (the paragraph front-menu
+        // / table picker) replace that block even when the caret is elsewhere.
+        // Without it, keep the cursor-based behavior used by the app commands.
+        const block = targetBlock ?? this._immediateBlockAtCursor();
         if (!block)
             return;
 

@@ -12,7 +12,7 @@ import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { confirm } from '@tauri-apps/plugin-dialog'
 // B09: 保存冲突检测/三选对话框 + 已知 mtime 登记
 import { askSaveConflictAction, isSaveConflictError } from './util/saveConflict'
-import { getKnownMtime, refreshKnownMtime, forgetMtime } from './util/fileWatch'
+import { getKnownMtime, refreshKnownMtime, forgetMtime, watchSingleFile } from './util/fileWatch'
 import pathe from 'pathe'
 
 // MarkdownFileResult: fs_read_markdown 返回值，与 Rust MarkdownFileResult 对齐
@@ -72,6 +72,31 @@ const userDataDirReady = (async () => {
 // 渲染层代码偶尔直接调用 `window.electron.ipcRenderer.invoke(channel, ...args)`，
 // 此表把这些直接调用映射到对应 Tauri command（参数重新打包为对象）。
 type ArgMapper = (args: unknown[]) => Record<string, unknown> | null
+
+interface MarkdownSaveOptions {
+  encoding?: { encoding?: string; isBom?: boolean } | string
+  lineEnding?: string
+  adjustLineEndingOnSave?: boolean
+  trimTrailingNewline?: number
+}
+
+interface TabSaveRequest {
+  id: string
+  filename: string
+  pathname: string
+  markdown: string
+  options?: MarkdownSaveOptions
+}
+
+interface TabSavePayload {
+  id?: string
+  filename?: string
+  pathname?: string
+  markdown?: string
+  options?: MarkdownSaveOptions
+}
+
+type TabSaveOutcome = 'saved' | 'cancelled' | 'failed' | 'conflict-saveas' | 'conflict-reload' | 'conflict-dismiss'
 
 const INVOKE_CHANNEL_MAP: Record<string, { cmd: string; map: ArgMapper }> = {
   'mt::fs::is-file': { cmd: 'fs_is_file', map: ([p]) => ({ path: p }) },
@@ -173,124 +198,38 @@ const SEND_CHANNEL_EMIT_MAP: Record<string, (args: unknown[]) => unknown> = {
   },
   'mt::app-try-quit': () => invoke('window_close', { label: currentLabel() }),
   'mt::make-screenshot': () => {},
-  'mt::save-tabs': () => {},
+  'mt::save-tabs': async (args) => {
+    const tabs = args[0] as TabSavePayload[] | undefined
+    if (!Array.isArray(tabs)) return
+    // 顺序保存，避免一次弹多个冲突/另存为对话框；单个标签取消或失败不阻断后续标签。
+    for (const tab of tabs) {
+      if (!tab || typeof tab !== 'object' || !tab.id) continue
+      await saveTab({
+        id: tab.id,
+        filename: tab.filename || '',
+        pathname: tab.pathname || '',
+        markdown: typeof tab.markdown === 'string' ? tab.markdown : '',
+        options: tab.options
+      })
+    }
+  },
   'mt::response-file-save': async (args) => {
     const [id, filename, pathname, markdown, options] = args as [
       string, string, string, string,
-      { encoding?: { encoding?: string; isBom?: boolean } | string; lineEnding?: string; adjustLineEndingOnSave?: boolean; trimTrailingNewline?: number },
+      MarkdownSaveOptions,
       string
     ]
     if (!id) return
-    let savePath = pathname
-    if (!savePath) {
-      savePath = await invoke<string | null>('dialog_save_file', { defaultName: filename || undefined })
-      if (!savePath) return
-    }
-    const { encoding, lineEnding, adjustLineEndingOnSave, trimTrailingNewline } = options || {}
-    // B09: 保存冲突检测——带上打开/最近一次已知 mtime（Rust expected_mtime_ms）。
-    // Rust 命令参数默认按 camelCase 绑定（expectedMtimeMs）；同时附带 snake_case 键
-    // 兼容 Rust 侧显式声明 expected_mtime_ms 参数名的过渡期，多余键会被忽略。
-    const knownMtime = getKnownMtime(savePath)
-    const conflictMtimeArgs = {
-      expectedMtimeMs: knownMtime ?? null,
-      expected_mtime_ms: knownMtime ?? null
-    }
-    try {
-      await invoke('markdown_save', {
-        path: savePath,
-        markdown,
-        lineEnding: lineEnding || 'lf',
-        adjustLineEndingOnSave: adjustLineEndingOnSave || false,
-        encoding: typeof encoding === 'string' ? encoding : (encoding?.encoding || 'utf-8'),
-        isBom: typeof encoding === 'string' ? false : (encoding?.isBom ?? false),
-        trimTrailingNewline: trimTrailingNewline ?? 2,
-        ...conflictMtimeArgs
-      })
-      // 抑制保存自反馈：1.5s 内忽略同路径的 mt::update-file
-      markPathAsSaved(savePath)
-      // B09: 保存成功后刷新已知 mtime，作为下次保存的冲突检测基线
-      void refreshKnownMtime(savePath)
-      localEmit('mt::tab-saved', id)
-      localEmit('mt::set-pathname', { pathname: savePath, id, filename: pathe.basename(savePath) })
-      // P2-23: 保存成功后添加到最近使用列表
-      invoke('recent_add', { filePath: savePath }).catch(() => {})
-    } catch (e) {
-      // B09: 结构化 Conflict → 三选对话框（覆盖 / 另存为 / 重新加载），不再静默覆盖
-      if (isSaveConflictError(e)) {
-        const action = await askSaveConflictAction(pathe.basename(savePath))
-        if (action === 'overwrite') {
-          // 无条件覆盖：不带 expectedMtimeMs 重试
-          try {
-            await invoke('markdown_save', {
-              path: savePath,
-              markdown,
-              lineEnding: lineEnding || 'lf',
-              adjustLineEndingOnSave: adjustLineEndingOnSave || false,
-              encoding: typeof encoding === 'string' ? encoding : (encoding?.encoding || 'utf-8'),
-              isBom: typeof encoding === 'string' ? false : (encoding?.isBom ?? false),
-              trimTrailingNewline: trimTrailingNewline ?? 2
-            })
-            markPathAsSaved(savePath)
-            void refreshKnownMtime(savePath)
-            localEmit('mt::tab-saved', id)
-            localEmit('mt::set-pathname', { pathname: savePath, id, filename: pathe.basename(savePath) })
-            invoke('recent_add', { filePath: savePath }).catch(() => {})
-          } catch (e2) {
-            localEmit('mt::tab-save-failure', id, String(e2))
-          }
-          return
-        }
-        if (action === 'saveas') {
-          // 另存为：走既有 FILE_SAVE_AS 链路（store 的 bus/ipc 监听会接住本事件）
-          localEmit('mt::editor-ask-file-save-as')
-          return
-        }
-        if (action === 'reload') {
-          // 重新加载：从磁盘读回，经 mt::reload-file 走 loadChange 统一重载
-          try {
-            const fresh = await invoke<MarkdownFileResult>('fs_read_markdown', { path: savePath })
-            localEmit('mt::reload-file', { pathname: savePath, data: fresh })
-          } catch (e2) {
-            console.error('[tauri-bridge] conflict reload failed:', e2)
-            localEmit('mt::tab-save-failure', id, String(e2))
-          }
-          return
-        }
-        // dismiss：什么都不做，保留脏缓冲，冲突状态留给用户稍后处理
-        return
-      }
-      localEmit('mt::tab-save-failure', id, String(e))
-    }
+    await saveTab({ id, filename, pathname, markdown, options })
   },
   'mt::response-file-save-as': async (args) => {
-    const [id, filename, _pathname, markdown, options] = args as [
+    const [id, filename, , markdown, options] = args as [
       string, string, string, string,
-      { encoding?: { encoding?: string; isBom?: boolean } | string; lineEnding?: string; adjustLineEndingOnSave?: boolean; trimTrailingNewline?: number },
+      MarkdownSaveOptions,
       string
     ]
     if (!id) return
-    const savePath = await invoke<string | null>('dialog_save_file', { defaultName: filename || undefined })
-    if (!savePath) return
-    const { encoding, lineEnding, adjustLineEndingOnSave, trimTrailingNewline } = options || {}
-    try {
-      await invoke('markdown_save', {
-        path: savePath,
-        markdown,
-        lineEnding: lineEnding || 'lf',
-        adjustLineEndingOnSave: adjustLineEndingOnSave || false,
-        encoding: typeof encoding === 'string' ? encoding : (encoding?.encoding || 'utf-8'),
-        isBom: typeof encoding === 'string' ? false : (encoding?.isBom ?? false),
-        trimTrailingNewline: trimTrailingNewline ?? 2
-      })
-      // 抑制保存自反馈：1.5s 内忽略同路径的 mt::update-file
-      markPathAsSaved(savePath)
-      localEmit('mt::tab-saved', id)
-      localEmit('mt::set-pathname', { pathname: savePath, id, filename: pathe.basename(savePath) })
-      // P2-23: SaveAs 成功后添加到最近使用列表
-      invoke('recent_add', { filePath: savePath }).catch(() => {})
-    } catch (e) {
-      localEmit('mt::tab-save-failure', id, String(e))
-    }
+    await saveTab({ id, filename, pathname: '', markdown, options }, { forceSaveAs: true })
   },
   'mt::close-window-confirm': async (args) => {
     const unsaved = args[0] as unknown[]
@@ -346,11 +285,27 @@ const SEND_CHANNEL_EMIT_MAP: Record<string, (args: unknown[]) => unknown> = {
   'mt::rename': async (args) => {
     const { id, pathname, newPathname } = args[0] as { id: string; pathname: string; newPathname: string }
     if (!id || !pathname || !newPathname) return
+    // 源与目标相同：no-op，避免无意义的 fs_move 与 set-pathname。
+    if (window.path.normalize(pathname) === window.path.normalize(newPathname)) return
     try {
+      // 重命名前拒绝覆盖已存在的不同路径（底层 fs_move 仍会再校验一次，防竞态）。
+      if (await invoke<boolean>('fs_path_exists', { path: newPathname })) {
+        localEmit('mt::show-notification', {
+          title: 'Rename Failed',
+          message: `A file or folder named "${pathe.basename(newPathname)}" already exists in this folder.`,
+          type: 'error'
+        })
+        return
+      }
       await invoke('fs_move', { src: pathname, dest: newPathname })
       localEmit('mt::set-pathname', { pathname: newPathname, id, filename: pathe.basename(newPathname) })
     } catch (e) {
       console.error('[tauri-bridge] rename failed:', e)
+      localEmit('mt::show-notification', {
+        title: 'Error while renaming',
+        message: e instanceof Error ? e.message : String(e),
+        type: 'error'
+      })
     }
   },
   'mt::response-export': async (args) => {
@@ -784,6 +739,120 @@ const localEmit = (channel: string, ...args: unknown[]): void => {
   }
 }
 export { localEmit }
+
+const buildMarkdownSaveArgs = (
+  savePath: string,
+  markdown: string,
+  options?: MarkdownSaveOptions
+): Record<string, unknown> => {
+  const { encoding, lineEnding, adjustLineEndingOnSave, trimTrailingNewline } = options || {}
+  return {
+    path: savePath,
+    markdown,
+    lineEnding: lineEnding || 'lf',
+    adjustLineEndingOnSave: adjustLineEndingOnSave || false,
+    encoding: typeof encoding === 'string' ? encoding : (encoding?.encoding || 'utf-8'),
+    isBom: typeof encoding === 'string' ? false : (encoding?.isBom ?? false),
+    trimTrailingNewline: trimTrailingNewline ?? 2
+  }
+}
+
+const finalizeSuccessfulTabSave = (
+  id: string,
+  savePath: string,
+  registerWatcher: boolean
+): void => {
+  // 抑制保存自反馈：1.5s 内忽略同路径的 mt::update-file
+  markPathAsSaved(savePath)
+  if (registerWatcher) {
+    // 首次保存 / 另存为到新路径：注册 watcher 并刷新已知 mtime 基线
+    void watchSingleFile(savePath)
+  } else {
+    // 已知路径：保存成功后刷新已知 mtime，作为下次保存的冲突检测基线
+    void refreshKnownMtime(savePath)
+  }
+  localEmit('mt::tab-saved', id)
+  localEmit('mt::set-pathname', { pathname: savePath, id, filename: pathe.basename(savePath) })
+  // P2-23: 保存成功后添加到最近使用列表
+  invoke('recent_add', { filePath: savePath }).catch(() => {})
+}
+
+/**
+ * 保存单个标签（P0-10/P0-11）：
+ * - pathname 为空时弹出保存对话框（首次保存 / 另存为）；
+ * - 已知路径带 expectedMtimeMs 做冲突检测，冲突时沿用三选处理；
+ * - 成功后刷新 mtime 基线，新路径额外注册 watcher。
+ * mt::response-file-save / mt::response-file-save-as / mt::save-tabs 共用。
+ */
+async function saveTab(
+  request: TabSaveRequest,
+  { forceSaveAs = false }: { forceSaveAs?: boolean } = {}
+): Promise<TabSaveOutcome> {
+  const { id, filename, markdown } = request
+  if (!id) return 'cancelled'
+  let savePath = forceSaveAs ? '' : request.pathname || ''
+  // 新路径：原本没有 pathname（首次保存）或强制另存为。
+  const savedToNewPath = forceSaveAs || !savePath
+  if (!savePath) {
+    const pickedPath = await invoke<string | null>('dialog_save_file', { defaultName: filename || undefined })
+    if (!pickedPath) return 'cancelled'
+    savePath = pickedPath
+  }
+  const saveArgs = buildMarkdownSaveArgs(savePath, markdown, request.options)
+  // 另存为保留原行为：用户已在系统保存对话框确认目标，不再做 expectedMtime 冲突预检。
+  // 常规保存附带已知 mtime（Rust 参数默认 camelCase 绑定 expectedMtimeMs）；同时
+  // 附带 snake_case 键兼容 Rust 侧显式声明 expected_mtime_ms 参数的过渡期，多余键会被忽略。
+  const knownMtime = forceSaveAs ? undefined : getKnownMtime(savePath)
+  const argsWithConflict = forceSaveAs
+    ? saveArgs
+    : {
+        ...saveArgs,
+        expectedMtimeMs: knownMtime ?? null,
+        expected_mtime_ms: knownMtime ?? null
+      }
+  try {
+    await invoke('markdown_save', argsWithConflict)
+    finalizeSuccessfulTabSave(id, savePath, savedToNewPath)
+    return 'saved'
+  } catch (e) {
+    // B09: 结构化 Conflict → 三选对话框（覆盖 / 另存为 / 重新加载），不再静默覆盖
+    if (isSaveConflictError(e)) {
+      const action = await askSaveConflictAction(pathe.basename(savePath))
+      if (action === 'overwrite') {
+        try {
+          // 无条件覆盖：不带 expectedMtimeMs 重试
+          await invoke('markdown_save', saveArgs)
+          finalizeSuccessfulTabSave(id, savePath, savedToNewPath)
+          return 'saved'
+        } catch (e2) {
+          localEmit('mt::tab-save-failure', id, String(e2))
+          return 'failed'
+        }
+      }
+      if (action === 'saveas') {
+        // 另存为：走既有 FILE_SAVE_AS 链路（store 的 bus/ipc 监听会接住本事件）
+        localEmit('mt::editor-ask-file-save-as')
+        return 'conflict-saveas'
+      }
+      if (action === 'reload') {
+        // 重新加载：从磁盘读回，经 mt::reload-file 走 loadChange 统一重载
+        try {
+          const fresh = await invoke<MarkdownFileResult>('fs_read_markdown', { path: savePath })
+          localEmit('mt::reload-file', { pathname: savePath, data: fresh })
+          return 'conflict-reload'
+        } catch (e2) {
+          console.error('[tauri-bridge] conflict reload failed:', e2)
+          localEmit('mt::tab-save-failure', id, String(e2))
+          return 'failed'
+        }
+      }
+      // dismiss：什么都不做，保留脏缓冲，冲突状态留给用户稍后处理
+      return 'conflict-dismiss'
+    }
+    localEmit('mt::tab-save-failure', id, String(e))
+    return 'failed'
+  }
+}
 
 
 // string | Uint8Array → number[]（Rust 端 Vec<u8> 通过 serde 接受数组）

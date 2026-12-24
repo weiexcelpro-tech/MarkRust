@@ -75,6 +75,7 @@ const ALL_SHORTCUTS: Array<[string, Partial<KeyboardEvent>, string]> = [
 
   // ── Edit ──
   ['Ctrl+F → edit.find', { key: 'f', code: 'KeyF', ctrlKey: true }, 'edit.find'],
+  ['Ctrl+A → edit.select-all', { key: 'a', code: 'KeyA', ctrlKey: true }, 'edit.select-all'],
   ['F3 → edit.find-next', { key: 'F3', code: 'F3' }, 'edit.find-next'],
   ['Shift+F3 → edit.find-previous', { key: 'F3', code: 'F3', shiftKey: true }, 'edit.find-previous'],
   ['Ctrl+R → edit.replace', { key: 'r', code: 'KeyR', ctrlKey: true }, 'edit.replace'],

@@ -6,8 +6,10 @@
 // menu ID, and call handleMenuClick() — the same path as mouse-clicked menu items.
 //
 // All accelerators mirror src-tauri/src/commands/menu.rs exactly.
-// PredefinedMenuItem (undo/redo/cut/copy/paste/select_all) are handled natively
-// by WebView2 and intentionally NOT included here.
+// PredefinedMenuItem cut/copy/paste are handled natively by WebView2 and
+// intentionally NOT included here. Undo/redo are routed so source mode reaches
+// CodeMirror, and Select All is routed so Muya's table-aware selectAll runs;
+// plain inputs still get the native handler (see isTextInputTarget).
 
 import { handleMenuClick } from './menuBridge'
 import { isCompositionEvent } from './shims/electron-localshortcut'
@@ -43,6 +45,11 @@ const ACCELERATOR_TO_MENU_ID: Record<string, string> = {
   'Ctrl+H': 'edit.replace',
   'Ctrl+R': 'edit.replace',
   'Ctrl+Shift+F': 'edit.find-in-folder',
+  // Select All must go through the editor/source-mode commands instead of the
+  // browser default: Muya's Selection.selectAll is table-aware (a caret in a
+  // table cell freezes that cell instead of selecting the whole document).
+  // Intentionally NOT in ALWAYS_FIRE so <input>/<textarea> keep native Ctrl+A.
+  'Ctrl+A': 'edit.select-all',
   'Ctrl+Z': 'edit.undo',
   'Ctrl+Shift+Z': 'edit.redo',
   'Ctrl+Shift+C': 'edit.copy-as-rich',

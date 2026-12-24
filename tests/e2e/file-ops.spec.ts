@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test'
 import { injectTauriMock, bootstrapApp, startRecordingInvokes, getRecordedInvokes } from './mock-tauri'
+import { makeDocResult } from './bugs/_helpers'
 
 const MARKDOWN_CONTENT = '# Loaded Document\n\nThis was loaded from a file.\n\n- apple\n- banana\n'
 const FILE_PATH = 'C:\\docs\\loaded.md'
@@ -16,8 +17,8 @@ async function sendIpc(page: Page, channel: string, ...args: unknown[]): Promise
 }
 
 test.describe('打开文件流程', () => {
-  test('mt::open-file 触发 fs_read_file 并将内容渲染到编辑器', async ({ page }) => {
-    await injectTauriMock(page, { fs_read_file: MARKDOWN_CONTENT })
+  test('mt::open-file 触发 fs_read_markdown 并将内容渲染到编辑器', async ({ page }) => {
+    await injectTauriMock(page, { fs_read_markdown: makeDocResult(FILE_PATH, MARKDOWN_CONTENT) })
     await waitForApp(page)
 
     await sendIpc(page, 'mt::open-file', FILE_PATH)
@@ -28,7 +29,7 @@ test.describe('打开文件流程', () => {
   test('dialog 打开文件：dialog_open_file 返回路径时读取内容并渲染', async ({ page }) => {
     await injectTauriMock(page, {
       dialog_open_file: FILE_PATH,
-      fs_read_file: MARKDOWN_CONTENT,
+      fs_read_markdown: makeDocResult(FILE_PATH, MARKDOWN_CONTENT),
     })
     await waitForApp(page)
 

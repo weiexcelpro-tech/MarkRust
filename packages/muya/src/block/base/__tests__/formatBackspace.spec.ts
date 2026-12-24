@@ -4,22 +4,22 @@ import type Format from '../format';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Muya } from '../../../muya';
 
-// Coverage for `Format.backspaceHandler` — the Firefox-compatibility fix for
-// muya#113 (https://github.com/marktext/muya/issues/113). When the collapsed
-// caret rests on an inline-syntax marker boundary, a raw contenteditable
-// Backspace would delete one marker character and leave the rendered run with
-// an unbalanced / duplicated marker. `backspaceHandler` intercepts that case:
-// it re-tokenizes `this.text`, trims ONE character off the matched token's raw
-// markdown, regenerates the text, and steps the caret back by one — removing a
-// single marker char with no dangling or doubled markers.
+// Coverage for `Format.backspaceHandler` at inline-format boundaries.
+//
+// The caret may land inside an invisible markdown delimiter because markers
+// are rendered at zero width (`**strong**` -> caret can report raw offsets
+// 4..14). Backspace there must delete the previous VISIBLE character while
+// keeping the markdown delimiters balanced. Deleting a marker character
+// (the old Firefox workaround behavior) corrupts the markup and drops the
+// formatting the user is looking at.
 //
 // Offsets here are in RAW markdown-text coordinates: the active content block
-// renders its markdown source (markers visible), so `setCursor`/`getCursor`
-// round-trip against the same string the handler scans. For `'foo **strong**'`
-// the tokenizer yields a `'foo '` text token (range 0..4) and a `'**strong**'`
-// strong token (range 4..14); the handler matches a token by
-// `range.end === offset` (caret just past the token's close) or
-// `range.start + 1 === offset` (caret one char into the token's open).
+// renders its markdown source with hidden markers, and `setCursor`/`getCursor`
+// round-trip against the same string the handler scans.
+//
+// The handler owns marker-boundary deletions (preventDefault + text rewrite).
+// For ordinary visible-text offsets it defers to the browser's native
+// Backspace so the contenteditable's own undo/IME handling still runs.
 
 const bootedHosts: HTMLElement[] = [];
 let originalVersion: string | undefined;
@@ -32,12 +32,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-    while (bootedHosts.length) {
-        const host = bootedHosts.pop()!;
-        host.remove();
-    }
-    // The DOM selection is document-global; a range left pointing into the
-    // just-removed host would corrupt the next test's `setCursor`.
+    while (bootedHosts.length)
+        bootedHosts.pop()!.remove();
     document.getSelection()?.removeAllRanges();
     if (hadVersion)
         window.MUYA_VERSION = originalVersion as string;
@@ -54,9 +50,6 @@ function bootMuya(markdown: string): Muya {
     return muya;
 }
 
-// Rest a collapsed caret at `offset` (RAW markdown coordinates) inside the
-// first content block and mark it active, the way a click lands the caret
-// before a Backspace.
 function caretInFirstBlock(muya: Muya, offset: number): Format {
     const content = muya.editor.scrollPage!.firstContentInDescendant() as unknown as Format;
     muya.editor.activeContentBlock = content as never;
@@ -70,29 +63,28 @@ function pressBackspace(content: Format): Event {
     return event;
 }
 
-describe('format.backspaceHandler — closing-marker boundary (muya#113)', () => {
-    it('just-outside the closing `**`: removes one marker char, no doubled markers', () => {
-        // Caret at offset 14, immediately after the whole `**strong**` close.
+describe('format.backspaceHandler — closing delimiter keeps markup intact', () => {
+    it('just-outside `**`: deletes the last visible char, not a `*`', () => {
         const content = caretInFirstBlock(bootMuya('foo **strong**\n'), 14);
         const event = pressBackspace(content);
 
-        // Exactly one `*` of the closing pair is gone — not the whole pair, not
-        // a content char. `strong` and the opening `**` survive intact.
-        expect(content.text).toBe('foo **strong*');
-        // No dangling / duplicated markers: the original balanced `**…**` is now
-        // a clean single trailing `*`, never `***` or an untouched `**…**`.
-        expect(content.text).not.toContain('***');
-        expect(content.text).not.toContain('strong**');
-        // Caret steps back by one to sit on the boundary it just edited.
-        expect(content.getCursor()!.start.offset).toBe(13);
-        // The handler owns this Backspace, so the native delete is suppressed.
+        expect(content.text).toBe('foo **stron**');
+        expect(content.text).not.toContain('**strong*');
+        expect(content.getCursor()!.start.offset).toBe(11);
         expect(event.defaultPrevented).toBe(true);
     });
 
-    it('just-inside the closing `**` (between `strong` and the close): no-op, defers to default', () => {
-        // Caret at offset 12, between the `strong` text and its closing `**`.
-        // Neither token boundary rule matches, so the handler leaves the markers
-        // alone and lets the default contenteditable Backspace run.
+    it('between the two closing `*`: also deletes the last visible char', () => {
+        const content = caretInFirstBlock(bootMuya('foo **strong**\n'), 13);
+        const event = pressBackspace(content);
+
+        expect(content.text).toBe('foo **stron**');
+        expect(content.getCursor()!.start.offset).toBe(11);
+        expect(event.defaultPrevented).toBe(true);
+    });
+
+    it('just-inside the closing `**` (before the close): defers to browser default', () => {
+        // The native caret is after the content; the browser removes `g`.
         const content = caretInFirstBlock(bootMuya('foo **strong**\n'), 12);
         const event = pressBackspace(content);
 
@@ -100,66 +92,90 @@ describe('format.backspaceHandler — closing-marker boundary (muya#113)', () =>
         expect(content.getCursor()!.start.offset).toBe(12);
         expect(event.defaultPrevented).toBe(false);
     });
-
-    it('between the two `*` of the closing marker: still a no-op', () => {
-        const content = caretInFirstBlock(bootMuya('foo **strong**\n'), 13);
-        const event = pressBackspace(content);
-
-        expect(content.text).toBe('foo **strong**');
-        expect(content.getCursor()!.start.offset).toBe(13);
-        expect(event.defaultPrevented).toBe(false);
-    });
 });
 
-describe('format.backspaceHandler — opening-marker boundary (muya#113)', () => {
-    it('just-inside the opening `**`: removes one marker char, no doubled markers', () => {
-        // Caret at offset 5, one char into the opening `**` (between the pair).
+describe('format.backspaceHandler — opening delimiter keeps markup intact', () => {
+    it('inside the opening `**`: deletes the previous visible char', () => {
         const content = caretInFirstBlock(bootMuya('foo **strong**\n'), 5);
         const event = pressBackspace(content);
 
-        // One `*` of the opening pair is removed; the closing `**` is untouched.
-        expect(content.text).toBe('foo *strong**');
-        expect(content.text).not.toContain('***');
-        expect(content.getCursor()!.start.offset).toBe(4);
+        expect(content.text).toBe('foo**strong**');
+        expect(content.getCursor()!.start.offset).toBe(3);
+        expect(event.defaultPrevented).toBe(true);
+    });
+
+    it('at the start of visible content: deletes the previous visible char', () => {
+        // Chromium reports the caret at the start of the `<strong>` text as raw
+        // offset 6 (after the hidden opening `**`). Backspace must not delete
+        // those hidden markers.
+        const content = caretInFirstBlock(bootMuya('foo **strong**\n'), 6);
+        const event = pressBackspace(content);
+
+        expect(content.text).toBe('foo**strong**');
+        expect(content.getCursor()!.start.offset).toBe(3);
         expect(event.defaultPrevented).toBe(true);
     });
 });
 
-describe('format.backspaceHandler — single-char `*` em markers (muya#113)', () => {
-    it('just-outside the closing `*`: removes the single closing marker', () => {
-        // `foo *em*` — caret at offset 8, just past the closing `*`.
+describe('format.backspaceHandler — single-char em markers', () => {
+    it('just-outside the closing `*`: deletes the last visible char', () => {
         const content = caretInFirstBlock(bootMuya('foo *em*\n'), 8);
         const event = pressBackspace(content);
 
-        expect(content.text).toBe('foo *em');
+        expect(content.text).toBe('foo *e*');
+        expect(content.getCursor()!.start.offset).toBe(6);
+        expect(event.defaultPrevented).toBe(true);
+    });
+
+    it('inside the opening `*`: deletes the previous visible char', () => {
+        const content = caretInFirstBlock(bootMuya('foo *em*\n'), 5);
+        const event = pressBackspace(content);
+
+        expect(content.text).toBe('foo*em*');
+        expect(content.getCursor()!.start.offset).toBe(3);
+        expect(event.defaultPrevented).toBe(true);
+    });
+});
+
+describe('format.backspaceHandler — inline code / link / nested markers', () => {
+    it('inline code end: deletes the last code char, not the closing backtick', () => {
+        const content = caretInFirstBlock(bootMuya('foo `code`\n'), 10);
+        const event = pressBackspace(content);
+
+        expect(content.text).toBe('foo `cod`');
+        expect(content.getCursor()!.start.offset).toBe(8);
+        expect(event.defaultPrevented).toBe(true);
+    });
+
+    it('link end: deletes the last anchor char, not the closing syntax', () => {
+        const content = caretInFirstBlock(bootMuya('foo [abc](https://x)\n'), 19);
+        const event = pressBackspace(content);
+
+        expect(content.text).toBe('foo [ab](https://x)');
         expect(content.getCursor()!.start.offset).toBe(7);
         expect(event.defaultPrevented).toBe(true);
     });
 
-    it('just-inside the opening `*`: removes the single opening marker', () => {
-        // `foo *em*` — caret at offset 5, one char into the opening `*`.
-        const content = caretInFirstBlock(bootMuya('foo *em*\n'), 5);
+    it('nested strong+em end: skips both closing marker pairs', () => {
+        const content = caretInFirstBlock(bootMuya('**foo *bar***\n'), 13);
         const event = pressBackspace(content);
 
-        expect(content.text).toBe('foo em*');
-        expect(content.getCursor()!.start.offset).toBe(4);
+        expect(content.text).toBe('**foo *ba***');
+        expect(content.getCursor()!.start.offset).toBe(9);
         expect(event.defaultPrevented).toBe(true);
     });
 });
 
-describe('format.backspaceHandler — plain-text boundaries (no markers involved)', () => {
-    it('caret at start of text (offset 0): no-op, defers to default', () => {
+describe('format.backspaceHandler — visible-text boundaries', () => {
+    it('caret at start of text (offset 0): leaves content untouched', () => {
         const content = caretInFirstBlock(bootMuya('foo **strong**\n'), 0);
         const event = pressBackspace(content);
 
         expect(content.text).toBe('foo **strong**');
         expect(content.getCursor()!.start.offset).toBe(0);
-        expect(event.defaultPrevented).toBe(true);
     });
 
-    it('caret one char into leading text: trims that text char, markers untouched', () => {
-        // Offset 1 matches the `'foo '` text token's `range.start + 1`, so the
-        // leading `f` is dropped and the inline-format markers are left alone.
+    it('caret one char into leading text: trims that text char', () => {
         const content = caretInFirstBlock(bootMuya('foo **strong**\n'), 1);
         const event = pressBackspace(content);
 
@@ -168,15 +184,12 @@ describe('format.backspaceHandler — plain-text boundaries (no markers involved
         expect(event.defaultPrevented).toBe(true);
     });
 
-    it('caret mid-run, off any marker boundary (offset 6): no-op, defers to default', () => {
-        // Offset 6 is the first char of `strong`; it matches no token boundary
-        // (`range.end` 4/14, `range.start + 1` 1/5), so the handler leaves the
-        // text untouched and lets the default Backspace delete the char.
-        const content = caretInFirstBlock(bootMuya('foo **strong**\n'), 6);
+    it('caret mid-run off any marker boundary: defers to browser default', () => {
+        const content = caretInFirstBlock(bootMuya('foo **strong**\n'), 8);
         const event = pressBackspace(content);
 
         expect(content.text).toBe('foo **strong**');
-        expect(content.getCursor()!.start.offset).toBe(6);
+        expect(content.getCursor()!.start.offset).toBe(8);
         expect(event.defaultPrevented).toBe(false);
     });
 });

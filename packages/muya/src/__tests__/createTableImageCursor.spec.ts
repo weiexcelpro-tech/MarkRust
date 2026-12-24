@@ -190,6 +190,32 @@ describe('muya.createTable()', () => {
         });
     });
 
+    it('replaces an explicit target block even when the cursor is in another block', async () => {
+        const muya = bootMuya('A\n');
+        placeCursorOnFirstBlock(muya, 0);
+        muya.insertParagraph('after', '', true);
+
+        const scrollPage = muya.editor.scrollPage!;
+        const blockA = scrollPage.firstChild as Parent;
+        const blockB = blockA.next as Parent;
+        // Put the caret back on A; B remains the operation target (the
+        // paragraph front-menu may be opened for a hovered block while the
+        // caret stays in A).
+        const contentA = blockA.firstContentInDescendant()!;
+        contentA.setCursor(0, 0, true);
+        muya.editor.activeContentBlock = contentA;
+
+        muya.createTable({ rows: 2, columns: 2 }, { replace: true, block: blockB });
+
+        await vi.waitFor(() => {
+            const s = muya.getState();
+            expect(s.length).toBe(2);
+            expect(s[0].name).toBe('paragraph');
+            expect((s[0] as { text: string }).text).toBe('A');
+            expect(s[1].name).toBe('table');
+        });
+    });
+
     it('inserts the table right after the paragraph INSIDE a list item, not after the list', async () => {
         const muya = bootMuya('- item text\n');
         placeCursorOnFirstBlock(muya, 4);

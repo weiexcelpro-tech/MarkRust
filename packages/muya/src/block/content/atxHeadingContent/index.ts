@@ -63,6 +63,10 @@ class AtxHeadingContent extends Format {
 
     override backspaceHandler(event: Event) {
         const { start, end } = this.getCursor()!;
+        if (this._caretOffsetOnInlineImage() != null) {
+            super.backspaceHandler(event);
+            return;
+        }
         if (start.offset === 0 && end.offset === 0) {
             event.preventDefault();
             this.text = this.text.replace(/^ {0,3}#{1,6} */, '');
